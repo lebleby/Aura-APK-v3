@@ -38,6 +38,7 @@ data class AuraSettingsState(
     val uriSchemeMode: UriSchemeMode = UriSchemeMode.CONTENT,
     val librarySortOption: LibrarySortOption = LibrarySortOption.DATE_NEWEST,
     val onboardingCompleted: Boolean = false,
+    val fastDownloadEnabled: Boolean = true,
     val eqEnabled: Boolean = false,
     val eqPresetIndex: Int = 0,
     val eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0)
@@ -58,6 +59,7 @@ class SettingsPreferences(private val context: Context) {
         private val KEY_SEARCH_HISTORY = stringPreferencesKey("search_history_json")
         private val KEY_LIBRARY_SORT = stringPreferencesKey("library_sort_option")
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        private val KEY_FAST_DOWNLOAD = booleanPreferencesKey("fast_download_enabled")
         private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         private val KEY_EQ_PRESET_INDEX = intPreferencesKey("eq_preset_index")
         private val KEY_EQ_BAND_LEVELS = stringPreferencesKey("eq_band_levels_json")
@@ -92,6 +94,7 @@ class SettingsPreferences(private val context: Context) {
             librarySortOption = runCatching { LibrarySortOption.valueOf(sortName) }
                 .getOrDefault(LibrarySortOption.DATE_NEWEST),
             onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
+            fastDownloadEnabled = prefs[KEY_FAST_DOWNLOAD] ?: true,
             eqEnabled = prefs[KEY_EQ_ENABLED] ?: false,
             eqPresetIndex = prefs[KEY_EQ_PRESET_INDEX] ?: 0,
             eqBandLevelsMb = eqBands
@@ -255,6 +258,15 @@ class SettingsPreferences(private val context: Context) {
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.auraDataStore.edit { prefs ->
             prefs[KEY_ONBOARDING_COMPLETED] = completed
+        }
+    }
+
+    /**
+     * Hızlı İndir (Fast Download) tercihini kaydeder.
+     */
+    suspend fun setFastDownloadEnabled(enabled: Boolean) {
+        context.auraDataStore.edit { prefs ->
+            prefs[KEY_FAST_DOWNLOAD] = enabled
         }
     }
 

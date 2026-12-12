@@ -112,8 +112,19 @@ class AuraPlayerController(
     private var usingPreviewPlayer: Boolean = false
     private var activeLibraryQueueItems: List<DownloadedMediaItem> = emptyList()
     private val unplayedRemoteIndices = mutableListOf<Int>()
+    private val previewStreamUrls = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     val equalizerManager = AuraEqualizerManager()
+
+    /**
+     * Önizlenen veya dinlenen parçanın çalışan doğrudan akış bağlantısını döndürür.
+     */
+    fun getCurrentPreviewStreamUrl(watchUrl: String): String? {
+        val direct = previewStreamUrls[watchUrl]
+        if (!direct.isNullOrBlank()) return direct
+        val videoId = com.example.data.YouTubeRepository.extractYouTubeVideoId(watchUrl) ?: return null
+        return previewStreamUrls[videoId]
+    }
 
     /**
      * Uzak akış veya karma kuyrukta sıradaki parçaya geçilmesi gerektiğinde ViewModel tarafından atanır.
@@ -354,6 +365,13 @@ class AuraPlayerController(
         }
 
         Log.i(TAG, "ExoPlayer'a gönderilen akış URL (ilk 100 karakter): ${directStreamUrl.take(100)}")
+
+        // İndirme işleminde tekrar kullanabilmek için çalışan önizleme akış URL'sini kaydet
+        previewStreamUrls[track.videoWatchUrl] = directStreamUrl
+        val videoId = com.example.data.YouTubeRepository.extractYouTubeVideoId(track.videoWatchUrl)
+        if (videoId != null) {
+            previewStreamUrls[videoId] = directStreamUrl
+        }
 
         stopLibraryPlayback(clearNowPlaying = false)
         usingPreviewPlayer = true

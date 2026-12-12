@@ -71,6 +71,9 @@
     <string name="settings_mp3_quality">Default MP3 Quality</string>
     <string name="settings_download_location">Download Location</string>
     <string name="settings_download_location_value">Music/Aura · Movies/Aura</string>
+    <string name="settings_fast_download">Fast Download</string>
+    <string name="settings_fast_download_desc">Prioritizes fast direct stream clients and skips slow proxies</string>
+    <string name="download_progress_with_speed">Downloading %1$d%% · %2$s</string>
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_dark_mode">Dark Mode</string>
     <string name="settings_dark_mode_desc">Obsidian #0A0A0A studio surface</string>
@@ -95,7 +98,11 @@
     <string name="settings_version">Version 1.0.0</string>
     <string name="settings_about_desc">Aura is a Material 3 audio &amp; video discovery client powered by NewPipeExtractor, LAME MP3 encoding, and Media3 ExoPlayer.</string>
     <string name="notification_channel_name">Aura Downloads</string>
+    <string name="notification_channel_progress_name">Aura Downloads (Progress)</string>
+    <string name="notification_channel_complete_name">Aura Downloads (Completed)</string>
     <string name="notification_channel_desc">Shows download and MP3 conversion progress</string>
+    <string name="download_song_downloading">Downloading track…</string>
+    <string name="download_failed_title">Download Failed</string>
     <string name="cancel">Cancel</string>
 
     <!-- Block 2: Mini Player, Now Playing, Favorites & Playlists -->

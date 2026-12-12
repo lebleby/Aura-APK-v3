@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,6 +92,7 @@ fun SettingsScreen(
     onSelectUriScheme: (UriSchemeMode) -> Unit,
     onPlayTestTone: () -> Unit,
     onClearSearchHistory: () -> Unit,
+    onToggleFastDownload: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -193,6 +195,39 @@ fun SettingsScreen(
                     onClick = onOpenEqualizer,
                     testTag = "settings_equalizer_row"
                 )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleFastDownload(!settings.fastDownloadEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("settings_fast_download_row")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_fast_download),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_fast_download_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.fastDownloadEnabled,
+                        onCheckedChange = onToggleFastDownload,
+                        modifier = Modifier.testTag("settings_fast_download_switch")
+                    )
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 SettingsRowItem(

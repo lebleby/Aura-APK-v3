@@ -703,8 +703,13 @@ fun DownloadProgressBanner(
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                     is DownloadProgressState.Downloading -> {
+                        val progressMsg = if (!state.speedText.isNullOrBlank()) {
+                            stringResource(R.string.download_progress_with_speed, state.progressPercent, state.speedText)
+                        } else {
+                            stringResource(R.string.download_progress, state.progressPercent)
+                        }
                         Text(
-                            text = stringResource(R.string.download_progress, state.progressPercent),
+                            text = progressMsg,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )

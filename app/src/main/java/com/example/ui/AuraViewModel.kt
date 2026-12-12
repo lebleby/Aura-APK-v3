@@ -489,7 +489,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun startMp3Download(track: YouTubeTrackResult, quality: Mp3Quality) {
         dismissMp3QualitySheet()
         viewModelScope.launch {
-            val result = downloadManager.downloadAudioAsMp3(track, quality)
+            val previewUrl = playerController.getCurrentPreviewStreamUrl(track.videoWatchUrl)
+            val isFast = settingsState.value.fastDownloadEnabled
+            val result = downloadManager.downloadAudioAsMp3(
+                track = track,
+                quality = quality,
+                fastDownload = isFast,
+                reuseStreamUrl = previewUrl
+            )
             when (result) {
                 is com.example.data.DownloadProgressState.Completed -> {
                     refreshLibrary()
@@ -521,7 +528,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             runCatching {
-                youTubeRepository.extractAvailableVideoStreams(track.videoWatchUrl)
+                val isFast = settingsState.value.fastDownloadEnabled
+                youTubeRepository.extractAvailableVideoStreams(
+                    videoWatchUrl = track.videoWatchUrl,
+                    fastMode = isFast
+                )
             }.onSuccess { options ->
                 _sheetsState.value = _sheetsState.value.copy(
                     mp4Resolutions = options,
@@ -565,7 +576,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun startMp4Download(track: YouTubeTrackResult, option: VideoResolutionOption) {
         dismissMp4ResolutionSheet()
         viewModelScope.launch {
-            val result = downloadManager.downloadVideoAsMp4(track, option)
+            val isFast = settingsState.value.fastDownloadEnabled
+            val result = downloadManager.downloadVideoAsMp4(
+                track = track,
+                option = option,
+                fastDownload = isFast
+            )
             when (result) {
                 is com.example.data.DownloadProgressState.Completed -> {
                     refreshLibrary()
@@ -1107,6 +1123,15 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun updateUriSchemeMode(mode: UriSchemeMode) {
         viewModelScope.launch {
             settingsPrefs.setUriSchemeMode(mode)
+        }
+    }
+
+    /**
+     * Hızlı indirme (Fast Download) özelliğini açıp kapatır.
+     */
+    fun updateFastDownloadEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsPrefs.setFastDownloadEnabled(enabled)
         }
     }
 

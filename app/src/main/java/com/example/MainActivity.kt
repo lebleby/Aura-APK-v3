@@ -202,6 +202,19 @@ fun AuraAppRoot(
         onResult = { _ -> }
     )
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(isInitialReady, settings.onboardingCompleted) {
+        if (isInitialReady && settings.onboardingCompleted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { message ->
             snackbarHostState.showSnackbar(message)
@@ -620,7 +633,8 @@ fun AuraAppRoot(
                                             onOpenEqualizer = viewModel::openEqualizerSheet,
                                             onSelectUriScheme = viewModel::updateUriSchemeMode,
                                             onPlayTestTone = viewModel::playDebugTestTone,
-                                            onClearSearchHistory = { viewModel.clearAllSearchHistory(showToast = true) }
+                                            onClearSearchHistory = { viewModel.clearAllSearchHistory(showToast = true) },
+                                            onToggleFastDownload = viewModel::updateFastDownloadEnabled
                                         )
                                     }
 

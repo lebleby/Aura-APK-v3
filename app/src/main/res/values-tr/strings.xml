@@ -71,6 +71,9 @@
     <string name="settings_mp3_quality">Varsayılan MP3 Kalitesi</string>
     <string name="settings_download_location">İndirme Konumu</string>
     <string name="settings_download_location_value">Music/Aura · Movies/Aura</string>
+    <string name="settings_fast_download">Hızlı İndir</string>
+    <string name="settings_fast_download_desc">Doğrudan hızlı akış istemcilerini önceliklendirir ve yavaş vekilleri atlar</string>
+    <string name="download_progress_with_speed">İndiriliyor %%%1$d · %2$s</string>
     <string name="settings_section_appearance">Görünüm</string>
     <string name="settings_dark_mode">Karanlık Mod</string>
     <string name="settings_dark_mode_desc">Obsidyen #0A0A0A stüdyo yüzeyi</string>
@@ -95,7 +98,11 @@
     <string name="settings_version">Sürüm 1.0.0</string>
     <string name="settings_about_desc">Aura; NewPipeExtractor, LAME MP3 kodlayıcı ve Media3 ExoPlayer altyapılı modern bir Material 3 müzik ve video uygulamasıdır.</string>
     <string name="notification_channel_name">Aura İndirmeleri</string>
+    <string name="notification_channel_progress_name">Aura İndirmeleri (İlerleme)</string>
+    <string name="notification_channel_complete_name">Aura İndirmeleri (Tamamlananlar)</string>
     <string name="notification_channel_desc">İndirme ve MP3 dönüştürme ilerlemesini gösterir</string>
+    <string name="download_song_downloading">Şarkı indiriliyor…</string>
+    <string name="download_failed_title">İndirme Başarısız</string>
     <string name="cancel">İptal</string>
 
     <!-- Blok 2: Mini Oynatıcı, Şimdi Çalıyor, Favoriler ve Çalma Listeleri -->

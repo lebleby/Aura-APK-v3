@@ -261,7 +261,7 @@ data class VideoResolutionOption(
 sealed class DownloadProgressState {
     data object Idle : DownloadProgressState()
     data class Preparing(val title: String) : DownloadProgressState()
-    data class Downloading(val title: String, val progressPercent: Int) : DownloadProgressState()
+    data class Downloading(val title: String, val progressPercent: Int, val speedText: String? = null) : DownloadProgressState()
     data class Converting(val title: String, val bitrateKbps: Int) : DownloadProgressState()
     data class Completed(val title: String, val warningMessage: String? = null) : DownloadProgressState()
     data class Failed(val title: String, val errorMessage: String) : DownloadProgressState()

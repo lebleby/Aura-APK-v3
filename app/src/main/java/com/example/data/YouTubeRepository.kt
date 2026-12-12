@@ -63,8 +63,69 @@ class YouTubeRepository(private val context: Context? = null) {
         const val IP_BLOCKED_TURKISH_MESSAGE =
             "İndirme başarısız: YouTube IP engeli (403). Lütfen VPN kullanın."
 
-        private val audioCache = java.util.concurrent.ConcurrentHashMap<String, DirectAudioStream>()
-        private val videoCache = java.util.concurrent.ConcurrentHashMap<String, List<VideoResolutionOption>>()
+        data class CachedAudio(val stream: DirectAudioStream, val timestampMs: Long = System.currentTimeMillis())
+        data class CachedVideo(val options: List<VideoResolutionOption>, val timestampMs: Long = System.currentTimeMillis())
+
+        const val CACHE_TTL_MS = 5 * 60 * 1000L // 5 dakika bellek önbelleği süresi
+
+        private val audioCache = java.util.concurrent.ConcurrentHashMap<String, CachedAudio>()
+        private val videoCache = java.util.concurrent.ConcurrentHashMap<String, CachedVideo>()
+
+        fun cacheAudioStream(videoWatchUrl: String, stream: DirectAudioStream) {
+            audioCache[videoWatchUrl] = CachedAudio(stream, System.currentTimeMillis())
+        }
+
+        fun cacheVideoStream(videoWatchUrl: String, options: List<VideoResolutionOption>) {
+            videoCache[videoWatchUrl] = CachedVideo(options, System.currentTimeMillis())
+        }
+
+        fun getCachedAudioStream(videoWatchUrl: String): DirectAudioStream? {
+            val cached = audioCache[videoWatchUrl] ?: return null
+            if (System.currentTimeMillis() - cached.timestampMs < CACHE_TTL_MS) {
+                return cached.stream
+            }
+            audioCache.remove(videoWatchUrl)
+            return null
+        }
+
+        fun getCachedVideoStream(videoWatchUrl: String): List<VideoResolutionOption>? {
+            val cached = videoCache[videoWatchUrl] ?: return null
+            if (System.currentTimeMillis() - cached.timestampMs < CACHE_TTL_MS) {
+                return cached.options
+            }
+            videoCache.remove(videoWatchUrl)
+            return null
+        }
+
+        /**
+         * YouTube izleme bağlantısından 11 karakterlik video kimliğini çıkarır.
+         */
+        fun extractYouTubeVideoId(watchUrl: String): String? {
+            val uri = runCatching { URI(watchUrl) }.getOrNull() ?: return null
+            val query = uri.rawQuery.orEmpty()
+            if (query.isNotBlank()) {
+                for (pair in query.split("&")) {
+                    val eqIdx = pair.indexOf('=')
+                    if (eqIdx > 0) {
+                        val key = pair.substring(0, eqIdx)
+                        if (key == "v") {
+                            val value = runCatching {
+                                URLDecoder.decode(pair.substring(eqIdx + 1), "UTF-8")
+                            }.getOrNull()
+                            if (!value.isNullOrBlank()) return value
+                        }
+                    }
+                }
+            }
+            val segments = uri.path?.split("/")?.filter { it.isNotBlank() }.orEmpty()
+            if (segments.isEmpty()) return null
+            return when {
+                uri.host?.contains("youtu.be") == true -> segments.firstOrNull()
+                segments.contains("shorts") -> segments.getOrNull(segments.indexOf("shorts") + 1)
+                segments.contains("embed") -> segments.getOrNull(segments.indexOf("embed") + 1)
+                else -> segments.lastOrNull()
+            }
+        }
 
         private val initialized = AtomicBoolean(false)
 
@@ -205,36 +266,43 @@ class YouTubeRepository(private val context: Context? = null) {
      */
     suspend fun extractDirectAudioStream(
         videoWatchUrl: String,
-        targetBitrateKbps: Int = 192
+        targetBitrateKbps: Int = 192,
+        fastMode: Boolean = true
     ): DirectAudioStream = withContext(Dispatchers.IO) {
         ensureInitialized()
-        audioCache[videoWatchUrl]?.let { cached ->
-            logInfo("Önbellekten (önizleme) ses akışı kullanılıyor: ${cached.url.take(100)}")
+        getCachedAudioStream(videoWatchUrl)?.let { cached ->
+            logInfo("5 dakikalık bellek önbelleğinden ses akışı kullanılıyor: ${cached.url.take(100)}")
             return@withContext cached
         }
 
         var lastError: Throwable? = null
+        val videoId = extractYouTubeVideoId(videoWatchUrl)
+            ?: throw IllegalStateException("Geçersiz YouTube video bağlantısı: $videoWatchUrl")
 
-        // 1. Önce ANDROID_TESTSUITE istemcisi (IP engellerini aşmak için)
-        try {
-            val videoId = extractYouTubeVideoId(videoWatchUrl)
-            if (videoId != null) {
-                logInfo("ANDROID_TESTSUITE istemcisi deneniyor ($videoId)")
-                val (audioStreams, _) = fetchInnertubeStreams(videoId, InnertubeClient.ANDROID_TESTSUITE)
+        // 1. En hızlı doğrudan istemciler: ANDROID_TESTSUITE ve IOS
+        val directClients = listOf(
+            InnertubeClient.ANDROID_TESTSUITE,
+            InnertubeClient.IOS,
+            InnertubeClient.ANDROID_VR
+        )
+        for (client in directClients) {
+            try {
+                logInfo("Hızlı doğrudan YouTube istemcisi deneniyor: ${client.clientName} ($videoId)")
+                val (audioStreams, _) = fetchInnertubeStreams(videoId, client)
                 val chosen = selectBestAudioCandidate(audioStreams, targetBitrateKbps)
                 if (chosen != null && isValidDirectMediaUrl(chosen.url)) {
                     _lastStreamExtractionError.value = null
-                    logInfo("ANDROID_TESTSUITE başarılı: ${chosen.url.take(100)}")
-                    audioCache[videoWatchUrl] = chosen
+                    logInfo("${client.clientName} başarılı: ${chosen.url.take(100)}")
+                    cacheAudioStream(videoWatchUrl, chosen)
                     return@withContext chosen
                 }
+            } catch (t: Throwable) {
+                lastError = t
+                logWarn("${client.clientName} uyarısı [$videoId]: ${t.message}")
             }
-        } catch (t: Throwable) {
-            lastError = t
-            logWarn("ANDROID_TESTSUITE uyarısı [$videoWatchUrl]: ${t.message}")
         }
 
-        // 2. Birincil yöntem: NewPipeExtractor
+        // 2. NewPipeExtractor ile doğrudan akış
         try {
             val extractor = ServiceList.YouTube.getStreamExtractor(videoWatchUrl)
             extractor.fetchPage()
@@ -263,70 +331,29 @@ class YouTubeRepository(private val context: Context? = null) {
                         fileExtension = ext,
                         mimeType = mime
                     )
-                    audioCache[videoWatchUrl] = result
+                    cacheAudioStream(videoWatchUrl, result)
                     return@withContext result
                 }
-            } else {
-                logWarn("NewPipeExtractor progresif ses akışı döndürmedi: $videoWatchUrl")
             }
         } catch (t: Throwable) {
             lastError = t
             logWarn("NewPipeExtractor ses akışı uyarısı [$videoWatchUrl]: ${t.message}")
         }
 
-        val videoId = extractYouTubeVideoId(videoWatchUrl)
-            ?: throw IllegalStateException("Geçersiz YouTube video bağlantısı: $videoWatchUrl")
-
-        // 3. Yeniden deneme: Farklı Innertube istemcileri
-        val retryClients = listOf(
-            InnertubeClient.ANDROID_VR,
-            InnertubeClient.IOS,
-            InnertubeClient.WEB_EMBEDDED
-        )
-        for (client in retryClients) {
+        // 3. fastMode kapalıysa Piped / Invidious vekil sunucuları dene
+        if (!fastMode) {
             try {
-                logInfo("Farklı YouTube istemcisiyle yeniden deneniyor: ${client.clientName} ($videoId)")
-                val (audioStreams, _) = fetchInnertubeStreams(videoId, client)
-                val chosen = selectBestAudioCandidate(audioStreams, targetBitrateKbps)
-                if (chosen != null && isValidDirectMediaUrl(chosen.url)) {
-                    _lastStreamExtractionError.value = null
-                    logInfo("${client.clientName} istemcisi başarılı: ${chosen.url.take(100)}")
-                    audioCache[videoWatchUrl] = chosen
-                    return@withContext chosen
-                }
+                val fallbackStream = extractAudioViaFallbacks(videoId, targetBitrateKbps)
+                _lastStreamExtractionError.value = null
+                cacheAudioStream(videoWatchUrl, fallbackStream)
+                return@withContext fallbackStream
             } catch (t: Throwable) {
                 lastError = t
-                logWarn("${client.clientName} yeniden deneme uyarısı [$videoId]: ${t.message}")
+                logWarn("Piped/Invidious ses yedeği başarısız [$videoId]: ${t.message}")
             }
         }
 
-        // 4. Yedek: Piped / Invidious vekil sunucuları
-        try {
-            val fallbackStream = extractAudioViaFallbacks(videoId, targetBitrateKbps)
-            _lastStreamExtractionError.value = null
-            audioCache[videoWatchUrl] = fallbackStream
-            return@withContext fallbackStream
-        } catch (t: Throwable) {
-            lastError = t
-            logWarn("Piped/Invidious ses yedeği başarısız [$videoId]: ${t.message}")
-        }
-
-        // 4. Son Çare (Last Resort A): ANDROID_TESTSUITE istemcisi
-        try {
-            logInfo("Son çare ANDROID_TESTSUITE istemcisi deneniyor ($videoId)")
-            val (audioStreams, _) = fetchInnertubeStreams(videoId, InnertubeClient.ANDROID_TESTSUITE)
-            val chosen = selectBestAudioCandidate(audioStreams, targetBitrateKbps)
-            if (chosen != null && isValidDirectMediaUrl(chosen.url)) {
-                _lastStreamExtractionError.value = null
-                logInfo("ANDROID_TESTSUITE başarılı: ${chosen.url.take(100)}")
-                return@withContext chosen
-            }
-        } catch (t: Throwable) {
-            lastError = t
-            logWarn("ANDROID_TESTSUITE son çare uyarısı [$videoId]: ${t.message}")
-        }
-
-        // 5. Son Çare (Last Resort B): WebView ile ytInitialPlayerResponse çıkarma
+        // 4. Son Çare: WebView ile ytInitialPlayerResponse çıkarma
         if (context != null) {
             try {
                 logInfo("Son çare WebView akış çıkarıcı deneniyor ($videoId)")
@@ -334,11 +361,25 @@ class YouTubeRepository(private val context: Context? = null) {
                 val chosen = selectBestAudioCandidate(audioStreams, targetBitrateKbps)
                 if (chosen != null && isValidDirectMediaUrl(chosen.url)) {
                     logInfo("WebView çıkarıcı başarılı: ${chosen.url.take(100)}")
+                    cacheAudioStream(videoWatchUrl, chosen)
                     return@withContext chosen
                 }
             } catch (t: Throwable) {
                 lastError = t
                 logWarn("WebView son çare uyarısı [$videoId]: ${t.message}")
+            }
+        }
+
+        // fastMode açıkken tüm doğrudan yöntemler tükendiyse son çare olarak Piped dene
+        if (fastMode) {
+            try {
+                logInfo("Doğrudan istemciler tükendi, son çare Piped deneniyor ($videoId)")
+                val fallbackStream = extractAudioViaFallbacks(videoId, targetBitrateKbps)
+                _lastStreamExtractionError.value = null
+                cacheAudioStream(videoWatchUrl, fallbackStream)
+                return@withContext fallbackStream
+            } catch (t: Throwable) {
+                lastError = t
             }
         }
 
@@ -350,111 +391,119 @@ class YouTubeRepository(private val context: Context? = null) {
 
     /**
      * Video için mevcut olan doğrudan progresif MP4 çözünürlüklerini listeler.
-     * NewPipeExtractor başarısız olursa Innertube istemcileri, Piped/Invidious ve son çare olarak
-     * ANDROID_TESTSUITE + WebView ile yeniden dener.
+     * Hızlı doğrudan istemcileri (ANDROID_TESTSUITE, IOS) ve 5 dakikalık önbelleği önceliklendirir.
      */
-    suspend fun extractAvailableVideoStreams(videoWatchUrl: String): List<VideoResolutionOption> =
-        withContext(Dispatchers.IO) {
-            ensureInitialized()
-            var lastError: Throwable? = null
+    suspend fun extractAvailableVideoStreams(
+        videoWatchUrl: String,
+        fastMode: Boolean = true
+    ): List<VideoResolutionOption> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        getCachedVideoStream(videoWatchUrl)?.let { cached ->
+            logInfo("5 dakikalık bellek önbelleğinden video akışları kullanılıyor: ${cached.size} seçenek")
+            return@withContext cached
+        }
 
-            // 1. Birincil yöntem: NewPipeExtractor
+        var lastError: Throwable? = null
+        val videoId = extractYouTubeVideoId(videoWatchUrl)
+            ?: throw IllegalStateException("Geçersiz YouTube video bağlantısı: $videoWatchUrl")
+
+        // 1. En hızlı doğrudan istemciler: ANDROID_TESTSUITE ve IOS
+        val directClients = listOf(
+            InnertubeClient.ANDROID_TESTSUITE,
+            InnertubeClient.IOS,
+            InnertubeClient.ANDROID_VR
+        )
+        for (client in directClients) {
             try {
-                val extractor = ServiceList.YouTube.getStreamExtractor(videoWatchUrl)
-                extractor.fetchPage()
-
-                val mapped = extractor.videoStreams
-                    .filter { stream -> isValidProgressiveDirectVideo(stream) }
-                    .mapNotNull { stream ->
-                        val res = stream.getResolution().orEmpty().trim()
-                        val url = stream.content.orEmpty()
-                        if (res.isBlank() || url.isBlank()) return@mapNotNull null
-                        val ext = stream.format?.suffix?.lowercase() ?: "mp4"
-                        val mime = stream.format?.mimeType ?: "video/mp4"
-                        VideoResolutionOption(
-                            resolutionLabel = res,
-                            heightPx = parseResolutionHeight(res),
-                            url = url,
-                            fileExtension = ext,
-                            mimeType = mime
-                        )
-                    }
-                    .distinctBy { it.resolutionLabel }
-                    .sortedByDescending { it.heightPx }
-
-                if (mapped.isNotEmpty()) {
-                    _lastStreamExtractionError.value = null
-                    logInfo("NewPipeExtractor video akışları çözüldü (${mapped.size} seçenek)")
-                    return@withContext mapped
-                }
-            } catch (t: Throwable) {
-                lastError = t
-                logWarn("NewPipeExtractor video akışı uyarısı [$videoWatchUrl]: ${t.message}")
-            }
-
-            val videoId = extractYouTubeVideoId(videoWatchUrl)
-                ?: throw IllegalStateException("Geçersiz YouTube video bağlantısı: $videoWatchUrl")
-
-            // 2. Yeniden deneme: Farklı Innertube istemcileri
-            val retryClients = listOf(
-                InnertubeClient.ANDROID_VR,
-                InnertubeClient.IOS,
-                InnertubeClient.WEB_EMBEDDED
-            )
-            for (client in retryClients) {
-                try {
-                    logInfo("Video için farklı istemciyle yeniden deneniyor: ${client.clientName} ($videoId)")
-                    val (_, videoStreams) = fetchInnertubeStreams(videoId, client)
-                    if (videoStreams.isNotEmpty()) {
-                        _lastStreamExtractionError.value = null
-                        logInfo("${client.clientName} video istemcisi başarılı (${videoStreams.size} seçenek)")
-                        return@withContext videoStreams
-                    }
-                } catch (t: Throwable) {
-                    lastError = t
-                    logWarn("${client.clientName} video yeniden deneme uyarısı [$videoId]: ${t.message}")
-                }
-            }
-
-            // 3. Yedek: Piped / Invidious
-            val fallbackVideos = extractVideoViaFallbacks(videoId)
-            if (fallbackVideos.isNotEmpty()) {
-                _lastStreamExtractionError.value = null
-                return@withContext fallbackVideos
-            }
-
-            // 4. Son Çare (Last Resort A): ANDROID_TESTSUITE
-            try {
-                logInfo("Video için son çare ANDROID_TESTSUITE deneniyor ($videoId)")
-                val (_, videoStreams) = fetchInnertubeStreams(videoId, InnertubeClient.ANDROID_TESTSUITE)
+                logInfo("Video için hızlı istemci deneniyor: ${client.clientName} ($videoId)")
+                val (_, videoStreams) = fetchInnertubeStreams(videoId, client)
                 if (videoStreams.isNotEmpty()) {
                     _lastStreamExtractionError.value = null
+                    logInfo("${client.clientName} video başarılı (${videoStreams.size} seçenek)")
+                    cacheVideoStream(videoWatchUrl, videoStreams)
                     return@withContext videoStreams
                 }
             } catch (t: Throwable) {
                 lastError = t
-                logWarn("Video ANDROID_TESTSUITE uyarısı [$videoId]: ${t.message}")
+                logWarn("${client.clientName} video uyarısı [$videoId]: ${t.message}")
             }
-
-            // 5. Son Çare (Last Resort B): WebView
-            if (context != null) {
-                try {
-                    val (_, videoStreams) = extractStreamsViaWebView(context, videoId)
-                    if (videoStreams.isNotEmpty()) {
-                        _lastStreamExtractionError.value = null
-                        return@withContext videoStreams
-                    }
-                } catch (t: Throwable) {
-                    lastError = t
-                    logWarn("Video WebView son çare uyarısı [$videoId]: ${t.message}")
-                }
-            }
-
-            val finalErrorSummary = buildErrorDiagnosticSummary(lastError)
-            _lastStreamExtractionError.value = finalErrorSummary
-            logWarn("Tüm video akışı yöntemleri tükendi [$videoId]. Son durum: $finalErrorSummary")
-            throw IllegalStateException(IP_BLOCKED_TURKISH_MESSAGE, lastError)
         }
+
+        // 2. NewPipeExtractor
+        try {
+            val extractor = ServiceList.YouTube.getStreamExtractor(videoWatchUrl)
+            extractor.fetchPage()
+
+            val mapped = extractor.videoStreams
+                .filter { stream -> isValidProgressiveDirectVideo(stream) }
+                .mapNotNull { stream ->
+                    val res = stream.getResolution().orEmpty().trim()
+                    val url = stream.content.orEmpty()
+                    if (res.isBlank() || url.isBlank()) return@mapNotNull null
+                    val ext = stream.format?.suffix?.lowercase() ?: "mp4"
+                    val mime = stream.format?.mimeType ?: "video/mp4"
+                    VideoResolutionOption(
+                        resolutionLabel = res,
+                        heightPx = parseResolutionHeight(res),
+                        url = url,
+                        fileExtension = ext,
+                        mimeType = mime
+                    )
+                }
+                .distinctBy { it.resolutionLabel }
+                .sortedByDescending { it.heightPx }
+
+            if (mapped.isNotEmpty()) {
+                _lastStreamExtractionError.value = null
+                logInfo("NewPipeExtractor video akışları çözüldü (${mapped.size} seçenek)")
+                cacheVideoStream(videoWatchUrl, mapped)
+                return@withContext mapped
+            }
+        } catch (t: Throwable) {
+            lastError = t
+            logWarn("NewPipeExtractor video akışı uyarısı [$videoWatchUrl]: ${t.message}")
+        }
+
+        // 3. fastMode kapalıysa Piped / Invidious
+        if (!fastMode) {
+            val fallbackVideos = extractVideoViaFallbacks(videoId)
+            if (fallbackVideos.isNotEmpty()) {
+                _lastStreamExtractionError.value = null
+                cacheVideoStream(videoWatchUrl, fallbackVideos)
+                return@withContext fallbackVideos
+            }
+        }
+
+        // 4. Son Çare: WebView
+        if (context != null) {
+            try {
+                val (_, videoStreams) = extractStreamsViaWebView(context, videoId)
+                if (videoStreams.isNotEmpty()) {
+                    _lastStreamExtractionError.value = null
+                    cacheVideoStream(videoWatchUrl, videoStreams)
+                    return@withContext videoStreams
+                }
+            } catch (t: Throwable) {
+                lastError = t
+                logWarn("Video WebView son çare uyarısı [$videoId]: ${t.message}")
+            }
+        }
+
+        // fastMode açıkken hepsi başarısızsa son çare Piped
+        if (fastMode) {
+            val fallbackVideos = extractVideoViaFallbacks(videoId)
+            if (fallbackVideos.isNotEmpty()) {
+                _lastStreamExtractionError.value = null
+                cacheVideoStream(videoWatchUrl, fallbackVideos)
+                return@withContext fallbackVideos
+            }
+        }
+
+        val finalErrorSummary = buildErrorDiagnosticSummary(lastError)
+        _lastStreamExtractionError.value = finalErrorSummary
+        logWarn("Tüm video akışı yöntemleri tükendi [$videoId]. Son durum: $finalErrorSummary")
+        throw IllegalStateException(IP_BLOCKED_TURKISH_MESSAGE, lastError)
+    }
 
     internal enum class InnertubeClient(
         val clientName: String,
@@ -1268,35 +1317,6 @@ class YouTubeRepository(private val context: Context? = null) {
         }.getOrDefault(false)
     }
 
-    /**
-     * YouTube izleme bağlantısından 11 karakterlik video kimliğini çıkarır.
-     */
-    private fun extractYouTubeVideoId(watchUrl: String): String? {
-        val uri = runCatching { URI(watchUrl) }.getOrNull() ?: return null
-        val query = uri.rawQuery.orEmpty()
-        if (query.isNotBlank()) {
-            for (pair in query.split("&")) {
-                val eqIdx = pair.indexOf('=')
-                if (eqIdx > 0) {
-                    val key = pair.substring(0, eqIdx)
-                    if (key == "v") {
-                        val value = runCatching {
-                            URLDecoder.decode(pair.substring(eqIdx + 1), "UTF-8")
-                        }.getOrNull()
-                        if (!value.isNullOrBlank()) return value
-                    }
-                }
-            }
-        }
-        val segments = uri.path?.split("/")?.filter { it.isNotBlank() }.orEmpty()
-        if (segments.isEmpty()) return null
-        return when {
-            uri.host?.contains("youtu.be") == true -> segments.firstOrNull()
-            segments.contains("shorts") -> segments.getOrNull(segments.indexOf("shorts") + 1)
-            segments.contains("embed") -> segments.getOrNull(segments.indexOf("embed") + 1)
-            else -> segments.lastOrNull()
-        }
-    }
 
     /**
      * Bir ses akışının watch sayfası URL'si olmadığını ve doğrudan progresif HTTP akışı olduğunu doğrular.

@@ -229,4 +229,39 @@ class AuraBlock3UnitTest {
         assertEquals(Color(0xFFA89880), LuxuryGoldPalette.textMuted)
         assertEquals(Color(0xFFE8B84B), LuxuryGoldPalette.favoriteHeartColor)
     }
+
+    @Test
+    fun youTubeVideoIdExtraction_extractsFromVariousUrlFormats() {
+        assertEquals("dQw4w9WgXcQ", com.example.data.YouTubeRepository.extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", com.example.data.YouTubeRepository.extractYouTubeVideoId("https://youtu.be/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", com.example.data.YouTubeRepository.extractYouTubeVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", com.example.data.YouTubeRepository.extractYouTubeVideoId("https://www.youtube.com/embed/dQw4w9WgXcQ"))
+    }
+
+    @Test
+    fun streamCache_storesAndRetrievesAudioAndVideoStreams() {
+        val testUrl = "https://www.youtube.com/watch?v=cacheTest123"
+        val testStream = com.example.data.DirectAudioStream(
+            url = "https://rr1---sn-test.googlevideo.com/videoplayback?id=123",
+            averageBitrateKbps = 192,
+            fileExtension = "m4a",
+            mimeType = "audio/mp4"
+        )
+
+        com.example.data.YouTubeRepository.cacheAudioStream(testUrl, testStream)
+        val cached = com.example.data.YouTubeRepository.getCachedAudioStream(testUrl)
+        assertEquals(testStream.url, cached?.url)
+        assertEquals(192, cached?.averageBitrateKbps)
+    }
+
+    @Test
+    fun downloadProgressState_supportsSpeedText() {
+        val downloading = com.example.data.DownloadProgressState.Downloading(
+            title = "Test Song",
+            progressPercent = 45,
+            speedText = "2.4 MB/s"
+        )
+        assertEquals("2.4 MB/s", downloading.speedText)
+        assertEquals(45, downloading.progressPercent)
+    }
 }
