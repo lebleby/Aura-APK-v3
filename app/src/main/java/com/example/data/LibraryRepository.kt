@@ -1,0 +1,321 @@
+package com.example.data
+
+import android.content.ContentUris
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * Hem MediaStore hem de doğrudan klasör taraması (FileProvider content:// veya file://) ile kütüphaneyi okuyan depo.
+ */
+class LibraryRepository(private val context: Context) {
+
+    companion object {
+        private const val TAG = "LibraryRepository"
+        private const val RMS_PREFS = "aura_rms_cache"
+    }
+
+    private val rmsPrefs = context.getSharedPreferences(RMS_PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * İndirilen ses ve video dosyalarını MediaStore ve doğrudan Aura klasörlerinden tarar.
+     */
+    suspend fun loadLibraryMedia(): List<DownloadedMediaItem> = withContext(Dispatchers.IO) {
+        val itemsByKey = linkedMapOf<String, DownloadedMediaItem>()
+
+        // 1. MediaStore Audio sorgusu
+        queryMediaStoreAudio(itemsByKey)
+        // 2. MediaStore Video sorgusu
+        queryMediaStoreVideo(itemsByKey)
+
+        // 3. Doğrudan klasör taraması (Music/Aura, Movies/Aura, Download/Aura ve uygulama dizinleri)
+        val audioDirs = listOfNotNull(
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aura"),
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, "Aura") }
+        )
+        audioDirs.forEach { dir ->
+            scanDirectory(dir, MediaType.AUDIO, itemsByKey)
+        }
+
+        val videoDirs = listOfNotNull(
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Aura"),
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Aura"),
+            context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)?.let { File(it, "Aura") }
+        )
+        videoDirs.forEach { dir ->
+            scanDirectory(dir, MediaType.VIDEO, itemsByKey)
+        }
+
+        itemsByKey.values.sortedByDescending { item ->
+            File(item.filePath).takeIf { it.exists() }?.lastModified() ?: 0L
+        }
+    }
+
+    /**
+     * İndirilen bir parça için ilk 5 saniyelik RMS genliğini önbelleğe kaydeder.
+     */
+    fun cacheRmsAmplitude(key: String, rms: Double) {
+        rmsPrefs.edit().putFloat(key, rms.toFloat()).apply()
+    }
+
+    /**
+     * Önbellekte varsa kayıtlı RMS genliğini döner; yoksa ses dosyasının ilk 5 saniyesinden hesaplar.
+     */
+    suspend fun getOrComputeRms(item: DownloadedMediaItem): Double? = withContext(Dispatchers.IO) {
+        if (item.mediaType != MediaType.AUDIO) return@withContext null
+
+        val cachedByPath = if (rmsPrefs.contains(item.filePath)) {
+            rmsPrefs.getFloat(item.filePath, -1f).takeIf { it >= 0f }?.toDouble()
+        } else null
+        if (cachedByPath != null) return@withContext cachedByPath
+
+        val cachedByName = if (rmsPrefs.contains(item.displayName)) {
+            rmsPrefs.getFloat(item.displayName, -1f).takeIf { it >= 0f }?.toDouble()
+        } else null
+        if (cachedByName != null) return@withContext cachedByName
+
+        val computed = AudioRmsAnalyzer.calculateFirst5SecondsRms(
+            context = context,
+            filePath = item.filePath,
+            contentUri = item.contentUri
+        )
+        cacheRmsAmplitude(item.filePath, computed)
+        cacheRmsAmplitude(item.displayName, computed)
+        computed
+    }
+
+    /**
+     * MediaStore ses tablosundan Aura klasöründeki dosyaları sorgular.
+     */
+    @Suppress("DEPRECATION")
+    private fun queryMediaStoreAudio(target: MutableMap<String, DownloadedMediaItem>) {
+        val projection = mutableListOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.DATE_ADDED
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
+        }
+
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection.toTypedArray(),
+                null,
+                null,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+                    val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                    val dateAddedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                    val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                    } else -1
+
+                    while (cursor.moveToNext()) {
+                        val path = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else ""
+                        val rel = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
+                        if (!path.contains("/Aura/") && !rel.contains("Aura", ignoreCase = true)) continue
+
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol).orEmpty()
+                        val size = cursor.getLong(sizeCol)
+                        val dur = cursor.getLong(durCol)
+                        val mime = cursor.getString(mimeCol) ?: "audio/mpeg"
+                        val mediaUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                        val fileObj = path.takeIf { it.isNotBlank() }?.let { File(it) }
+                        val fileUri = fileObj?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
+                        val providerUri = fileObj?.takeIf { it.exists() }?.let { toFileProviderUri(it) }
+                        val modMs = fileObj?.takeIf { it.exists() }?.lastModified()
+                            ?: if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) * 1000L else 0L
+
+                        val key = path.ifBlank { name }
+                        target[key] = DownloadedMediaItem(
+                            id = "ms_a_$id",
+                            displayName = name,
+                            filePath = path.ifBlank { mediaUri.toString() },
+                            sizeBytes = size,
+                            durationMs = dur,
+                            mediaType = MediaType.AUDIO,
+                            mimeType = mime,
+                            contentUri = providerUri ?: mediaUri,
+                            fileUri = fileUri,
+                            rmsAmplitude = rmsPrefs.getFloat(key, -1f).takeIf { it >= 0f }?.toDouble(),
+                            lastModifiedMs = modMs
+                        )
+                    }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "MediaStore audio sorgusu başarısız: ${err.message}")
+        }
+    }
+
+    /**
+     * MediaStore video tablosundan Aura klasöründeki videoları sorgular.
+     */
+    @Suppress("DEPRECATION")
+    private fun queryMediaStoreVideo(target: MutableMap<String, DownloadedMediaItem>) {
+        val projection = mutableListOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.MIME_TYPE,
+            MediaStore.Video.Media.DATA,
+            MediaStore.Video.Media.DATE_ADDED
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.Video.Media.RELATIVE_PATH)
+        }
+
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                projection.toTypedArray(),
+                null,
+                null,
+                "${MediaStore.Video.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
+                val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
+                val dateAddedCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+                val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                } else -1
+
+                while (cursor.moveToNext()) {
+                    val path = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else ""
+                    val rel = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
+                    if (!path.contains("/Aura/") && !rel.contains("Aura", ignoreCase = true)) continue
+
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol).orEmpty()
+                    val size = cursor.getLong(sizeCol)
+                    val dur = cursor.getLong(durCol)
+                    val mime = cursor.getString(mimeCol) ?: "video/mp4"
+                    val mediaUri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                    val fileObj = path.takeIf { it.isNotBlank() }?.let { File(it) }
+                    val fileUri = fileObj?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
+                    val providerUri = fileObj?.takeIf { it.exists() }?.let { toFileProviderUri(it) }
+                    val modMs = fileObj?.takeIf { it.exists() }?.lastModified()
+                        ?: if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) * 1000L else 0L
+
+                    val key = path.ifBlank { name }
+                    target[key] = DownloadedMediaItem(
+                        id = "ms_v_$id",
+                        displayName = name,
+                        filePath = path.ifBlank { mediaUri.toString() },
+                        sizeBytes = size,
+                        durationMs = dur,
+                        mediaType = MediaType.VIDEO,
+                        mimeType = mime,
+                        contentUri = providerUri ?: mediaUri,
+                        fileUri = fileUri,
+                        lastModifiedMs = modMs
+                    )
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "MediaStore video sorgusu başarısız: ${err.message}")
+        }
+    }
+
+    /**
+     * Doğrudan dosya sistemindeki klasörü tarar ve FileProvider content:// + Uri.fromFile() URIs üretir.
+     */
+    private fun scanDirectory(
+        dir: File,
+        defaultType: MediaType,
+        target: MutableMap<String, DownloadedMediaItem>
+    ) {
+        if (!dir.exists() || !dir.isDirectory) return
+        val files = dir.listFiles() ?: return
+
+        for (file in files) {
+            if (!file.isFile || file.length() == 0L) continue
+            val ext = file.extension.lowercase()
+            val mediaType = when (ext) {
+                "mp3", "m4a", "webm", "ogg", "aac", "wav" -> MediaType.AUDIO
+                "mp4", "mkv", "mov" -> MediaType.VIDEO
+                else -> defaultType
+            }
+            if (mediaType != defaultType && defaultType == MediaType.AUDIO && ext == "mp4") continue
+
+            val key = file.absolutePath
+            if (target.containsKey(key)) continue
+
+            val durationMs = readDurationMs(file.absolutePath)
+            val mime = when (ext) {
+                "mp3" -> "audio/mpeg"
+                "m4a" -> "audio/mp4"
+                "webm" -> "audio/webm"
+                "wav" -> "audio/wav"
+                "mp4" -> "video/mp4"
+                else -> if (mediaType == MediaType.AUDIO) "audio/*" else "video/*"
+            }
+
+            target[key] = DownloadedMediaItem(
+                id = "dir_${file.absolutePath.hashCode()}",
+                displayName = file.name,
+                filePath = file.absolutePath,
+                sizeBytes = file.length(),
+                durationMs = durationMs,
+                mediaType = mediaType,
+                mimeType = mime,
+                contentUri = toFileProviderUri(file),
+                fileUri = Uri.fromFile(file),
+                rmsAmplitude = if (mediaType == MediaType.AUDIO) {
+                    rmsPrefs.getFloat(key, -1f).takeIf { it >= 0f }?.toDouble()
+                } else null,
+                lastModifiedMs = file.lastModified()
+            )
+        }
+    }
+
+    /**
+     * Dosya için FileProvider content:// URI üretir; başarısız olursa Uri.fromFile() döner.
+     */
+    private fun toFileProviderUri(file: File): Uri {
+        return runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrElse {
+            Uri.fromFile(file)
+        }
+    }
+
+    /**
+     * MediaMetadataRetriever ile yerel medya dosyasının süresini milisaniye cinsinden okur.
+     */
+    private fun readDurationMs(filePath: String): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(filePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+}

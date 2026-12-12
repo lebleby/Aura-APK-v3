@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Keskin, belirgin Aura halkası -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,23 A31,31 0 1,1 53.9,23 Z"
+        android:strokeWidth="4.6"
+        android:strokeColor="#FFFFFF" />
+    <!-- Kalın ve kıvrımlı lüks nota silüeti -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,33 L58.5,33 C64.5,37.2 68.5,43.2 67.5,50 C65.2,46.2 61.8,43.8 58.5,43.2 L58.5,62.5 C58.5,68.6 53.3,73.5 47,73.5 C40.7,73.5 35.5,68.6 35.5,62.5 C35.5,56.4 40.7,51.5 47,51.5 C49.1,51.5 51,52.1 52,53.1 L52,33 Z" />
+</vector>
