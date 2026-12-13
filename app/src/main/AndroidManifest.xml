@@ -122,6 +122,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- İndirme bildirimindeki İptal düğmesine basıldığında indirmeyi durduran alıcı -->
+        <receiver
+            android:name=".data.DownloadCancelReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.data.ACTION_CANCEL_DOWNLOAD" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".widget.AuraWidgetProvider"
             android:exported="true">

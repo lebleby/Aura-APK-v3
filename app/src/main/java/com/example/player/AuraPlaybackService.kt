@@ -69,7 +69,9 @@ class AuraPlaybackService : MediaSessionService() {
         super.onCreate()
 
         setMediaNotificationProvider(
-            DefaultMediaNotificationProvider.Builder(this).build()
+            DefaultMediaNotificationProvider.Builder(this).build().apply {
+                setSmallIcon(com.example.R.drawable.ic_stat_notification)
+            }
         )
 
         val initialTarget = AuraPlaybackBridge.controller?.currentActivePlayer()

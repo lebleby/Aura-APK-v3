@@ -286,7 +286,9 @@ sealed class DownloadProgressState {
     data class Converting(
         val title: String,
         val bitrateKbps: Int,
-        val qualityNote: String? = null
+        val qualityNote: String? = null,
+        val progressPercent: Int = 0,
+        val showSlowHint: Boolean = false
     ) : DownloadProgressState()
     data class Completed(
         val title: String,
@@ -295,6 +297,23 @@ sealed class DownloadProgressState {
     ) : DownloadProgressState()
     data class Failed(val title: String, val errorMessage: String) : DownloadProgressState()
 }
+
+/**
+ * Uygulama kapatılıp açıldığında "Şimdi" sekmesinde hatırlanacak son çalan parça durumu.
+ */
+@Serializable
+data class LastPlayedTrackState(
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val thumbnailUrl: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val localFilePath: String? = null,
+    val videoWatchUrl: String? = null,
+    val mediaTypeName: String = MediaType.AUDIO.name,
+    val sourceTypeName: String = "LIBRARY"
+)
 
 /**
  * Kütüphanede listelenen yerel ses veya video dosyasını temsil eder.

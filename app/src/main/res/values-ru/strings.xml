@@ -200,4 +200,8 @@
     <string name="qs_tile_playing">Играет</string>
     <string name="qs_tile_paused">Пауза</string>
     <string name="download_piped_fallback_status">Загрузка с сервера Piped...</string>
+    <string name="download_cancelled_toast">Загрузка отменена.</string>
+    <string name="download_converting_progress">Конвертация в MP3... %1$d%%</string>
+    <string name="download_converting_slow_hint">Конвертация может занять немного больше времени, пожалуйста, подождите...</string>
+    <string name="last_played_track_not_found">Последний воспроизведённый трек не найден</string>
 </resources>

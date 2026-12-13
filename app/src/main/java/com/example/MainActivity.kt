@@ -108,6 +108,7 @@ import com.example.ui.theme.AuraTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -296,9 +297,16 @@ fun AuraAppRoot(
     }
 
     LaunchedEffect(Unit) {
-        viewModel.snackbarEvents.collect { message ->
-            kotlinx.coroutines.withTimeoutOrNull(1000L) {
-                snackbarHostState.showSnackbar(message)
+        viewModel.snackbarEvents.collectLatest { message ->
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(1000L) {
+                    snackbarHostState.showSnackbar(
+                        message = message,
+                        duration = androidx.compose.material3.SnackbarDuration.Short
+                    )
+                }
+            } finally {
+                snackbarHostState.currentSnackbarData?.dismiss()
             }
         }
     }
@@ -629,6 +637,7 @@ fun AuraAppRoot(
                                             onToggleFavorite = viewModel::toggleFavoriteSearchTrack,
                                             onAddToPlaylist = viewModel::openAddToPlaylistFromSearch,
                                             onDismissDownloadBanner = viewModel::dismissDownloadBanner,
+                                            onCancelDownload = viewModel::cancelActiveDownload,
                                             onTryAnotherServer = viewModel::retryLastFailedDownload,
                                             onOpenSettings = { navController.navigate(SettingsRoute) }
                                         )

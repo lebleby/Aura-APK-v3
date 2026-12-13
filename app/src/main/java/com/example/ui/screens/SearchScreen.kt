@@ -118,6 +118,7 @@ fun SearchScreen(
     onToggleFavorite: (YouTubeTrackResult) -> Unit,
     onAddToPlaylist: (YouTubeTrackResult) -> Unit,
     onDismissDownloadBanner: () -> Unit,
+    onCancelDownload: () -> Unit = {},
     onTryAnotherServer: () -> Unit = {},
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -490,6 +491,7 @@ fun SearchScreen(
         DownloadProgressBanner(
             state = downloadState,
             onDismiss = onDismissDownloadBanner,
+            onCancelDownload = onCancelDownload,
             onTryAnotherServer = onTryAnotherServer
         )
 

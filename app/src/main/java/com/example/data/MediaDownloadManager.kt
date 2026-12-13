@@ -18,17 +18,27 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * MP3 ve MP4 indirmelerini, LAME dönüşümünü, RMS kontrolünü ve bildirimleri yöneten sınıf.
@@ -44,6 +54,26 @@ class MediaDownloadManager(
         private const val CHANNEL_COMPLETE_ID = "aura_downloads_complete"
         private const val NOTIFICATION_ID = 1001
         private const val SILENT_RMS_THRESHOLD = 0.0005
+        private const val CONVERSION_SLOW_HINT_DELAY_MS = 5000L
+        const val ACTION_CANCEL_DOWNLOAD = "com.example.data.ACTION_CANCEL_DOWNLOAD"
+
+        @Volatile
+        private var activeInstance: MediaDownloadManager? = null
+
+        private val _globalCancelledEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        val globalCancelledEvents: SharedFlow<Unit> = _globalCancelledEvents.asSharedFlow()
+
+        /**
+         * Bildirimdeki İptal düğmesine basıldığında aktif indirmeyi durdurur ve ViewModel'e haber verir.
+         */
+        fun requestGlobalCancel(context: Context) {
+            activeInstance?.cancelActiveDownload()
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(NOTIFICATION_ID)
+            }
+            _globalCancelledEvents.tryEmit(Unit)
+        }
     }
 
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -51,7 +81,11 @@ class MediaDownloadManager(
     private val _downloadState = MutableStateFlow<DownloadProgressState>(DownloadProgressState.Idle)
     val downloadState: StateFlow<DownloadProgressState> = _downloadState.asStateFlow()
 
+    private val cancelRequested = AtomicBoolean(false)
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+
     init {
+        activeInstance = this
         createNotificationChannels()
     }
 
@@ -98,6 +132,8 @@ class MediaDownloadManager(
         reuseStreamUrl: String? = null,
         serverMode: DownloadServerMode = DownloadServerMode.AUTO
     ): DownloadProgressState = withContext(Dispatchers.IO) {
+        activeInstance = this@MediaDownloadManager
+        cancelRequested.set(false)
         val safeTitle = sanitizeFileName(track.title)
         val initialQualityNote = context.getString(R.string.smart_mp3_quality_badge, quality.kbps)
         val pipedStatusText = context.getString(R.string.download_piped_fallback_status)
@@ -248,29 +284,74 @@ class MediaDownloadManager(
             tempMp3File = File(tempDir, "$safeTitle.mp3")
 
             for (candidateQuality in candidateQualities) {
+                checkCancelled()
                 activeQualityNote = if (candidateQuality != quality) {
                     context.getString(R.string.smart_mp3_auto_adjusted, candidateQuality.kbps)
                 } else {
                     context.getString(R.string.smart_mp3_quality_badge, candidateQuality.kbps)
                 }
+                val convertStartMs = System.currentTimeMillis()
+                var latestConvertPercent = 0
+                var slowHintShown = false
                 _downloadState.value = DownloadProgressState.Converting(
                     title = track.title,
                     bitrateKbps = candidateQuality.kbps,
-                    qualityNote = activeQualityNote
+                    qualityNote = activeQualityNote,
+                    progressPercent = 0,
+                    showSlowHint = false
                 )
                 showProgressNotification(
                     title = track.title,
-                    progress = 100,
-                    indeterminate = true,
-                    statusText = context.getString(R.string.download_converting, candidateQuality.kbps)
+                    progress = 0,
+                    indeterminate = false,
+                    statusText = context.getString(R.string.download_converting_progress, 0)
                 )
 
                 runCatching { tempMp3File.delete() }
-                val lameSuccess = LameMp3Encoder.convertToMp3(
-                    inputFile = tempSourceFile,
-                    outputMp3File = tempMp3File,
-                    targetBitrateKbps = candidateQuality.kbps
-                )
+                val lameSuccess = coroutineScope {
+                    val slowHintWatcher = launch(Dispatchers.Default) {
+                        delay(CONVERSION_SLOW_HINT_DELAY_MS)
+                        if (isActive && !cancelRequested.get()) {
+                            slowHintShown = true
+                            val currentState = _downloadState.value
+                            if (currentState is DownloadProgressState.Converting) {
+                                _downloadState.value = currentState.copy(showSlowHint = true)
+                            }
+                        }
+                    }
+                    try {
+                        LameMp3Encoder.convertToMp3(
+                            inputFile = tempSourceFile,
+                            outputMp3File = tempMp3File,
+                            targetBitrateKbps = candidateQuality.kbps,
+                            isCancelled = { cancelRequested.get() || !isActive },
+                            onProgress = { percent ->
+                                if (cancelRequested.get()) return@convertToMp3
+                                latestConvertPercent = percent
+                                val elapsed = System.currentTimeMillis() - convertStartMs
+                                if (elapsed >= CONVERSION_SLOW_HINT_DELAY_MS) {
+                                    slowHintShown = true
+                                }
+                                _downloadState.value = DownloadProgressState.Converting(
+                                    title = track.title,
+                                    bitrateKbps = candidateQuality.kbps,
+                                    qualityNote = activeQualityNote,
+                                    progressPercent = percent,
+                                    showSlowHint = slowHintShown
+                                )
+                                showProgressNotification(
+                                    title = track.title,
+                                    progress = percent,
+                                    indeterminate = false,
+                                    statusText = context.getString(R.string.download_converting_progress, percent)
+                                )
+                            }
+                        )
+                    } finally {
+                        slowHintWatcher.cancel()
+                    }
+                }
+                checkCancelled()
                 val sizeOk = lameSuccess && tempMp3File.exists() && tempMp3File.length() > 0L
                 val rms = if (sizeOk) {
                     AudioRmsAnalyzer.calculateFirst5SecondsRms(
@@ -337,7 +418,18 @@ class MediaDownloadManager(
             )
             _downloadState.value = result
             result
+        } catch (ce: CancellationException) {
+            Log.i(TAG, "MP3 indirme kullanıcı tarafından iptal edildi.")
+            cancelNotification()
+            _downloadState.value = DownloadProgressState.Idle
+            DownloadProgressState.Idle
         } catch (e: Exception) {
+            if (cancelRequested.get()) {
+                Log.i(TAG, "MP3 indirme iptal edildi (ağ akışı kapatıldı).")
+                cancelNotification()
+                _downloadState.value = DownloadProgressState.Idle
+                return@withContext DownloadProgressState.Idle
+            }
             val rawMessage = e.localizedMessage ?: e.message ?: "Error"
             val folderError = context.getString(R.string.download_folder_creation_failed)
             val isFolderError = rawMessage.contains("klasörü oluşturulamadı", ignoreCase = true)
@@ -377,6 +469,8 @@ class MediaDownloadManager(
         serverMode: DownloadServerMode = DownloadServerMode.AUTO,
         forceProxyResolve: Boolean = false
     ): DownloadProgressState = withContext(Dispatchers.IO) {
+        activeInstance = this@MediaDownloadManager
+        cancelRequested.set(false)
         val safeTitle = sanitizeFileName(track.title)
         val pipedStatusText = context.getString(R.string.download_piped_fallback_status)
         var activeServerStatus: String? = if (
@@ -499,7 +593,18 @@ class MediaDownloadManager(
             val result = DownloadProgressState.Completed(track.title)
             _downloadState.value = result
             result
+        } catch (ce: CancellationException) {
+            Log.i(TAG, "MP4 indirme kullanıcı tarafından iptal edildi.")
+            cancelNotification()
+            _downloadState.value = DownloadProgressState.Idle
+            DownloadProgressState.Idle
         } catch (e: Exception) {
+            if (cancelRequested.get()) {
+                Log.i(TAG, "MP4 indirme iptal edildi (ağ akışı kapatıldı).")
+                cancelNotification()
+                _downloadState.value = DownloadProgressState.Idle
+                return@withContext DownloadProgressState.Idle
+            }
             Log.e(TAG, "MP4 indirme hatası: ${e.message}", e)
             val rawMessage = e.localizedMessage ?: e.message ?: "Error"
             val folderError = context.getString(R.string.download_folder_creation_failed)
@@ -525,6 +630,26 @@ class MediaDownloadManager(
     }
 
     /**
+     * Devam eden indirmeyi veya dönüştürmeyi anında iptal eder, açık ağ bağlantılarını keser ve bildirimi kapatır.
+     */
+    fun cancelActiveDownload() {
+        cancelRequested.set(true)
+        val snapshot = activeCalls.toList()
+        activeCalls.clear()
+        snapshot.forEach { call ->
+            runCatching { call.cancel() }
+        }
+        cancelNotification()
+        _downloadState.value = DownloadProgressState.Idle
+    }
+
+    private fun checkCancelled() {
+        if (cancelRequested.get()) {
+            throw CancellationException("Download cancelled by user")
+        }
+    }
+
+    /**
      * Tamamlanan veya başarısız olan indirme durumunu sıfırlar.
      */
     fun resetDownloadState() {
@@ -544,17 +669,25 @@ class MediaDownloadManager(
         var acceptRanges = false
 
         // 1. Sunucu boyutu ve Range desteğini kontrol et
+        checkCancelled()
         runCatching {
             val headRequest = Request.Builder().url(url).head().build()
-            AuraHttpClientProvider.mediaStreamClient.newCall(headRequest).execute().use { response ->
-                if (response.isSuccessful) {
-                    val lenHeader = response.header("Content-Length")
-                    totalBytes = lenHeader?.toLongOrNull() ?: response.body?.contentLength() ?: -1L
-                    val rangesHeader = response.header("Accept-Ranges")
-                    acceptRanges = rangesHeader?.contains("bytes", ignoreCase = true) == true || totalBytes > 0
+            val call = AuraHttpClientProvider.mediaStreamClient.newCall(headRequest)
+            activeCalls.add(call)
+            try {
+                call.execute().use { response ->
+                    if (response.isSuccessful) {
+                        val lenHeader = response.header("Content-Length")
+                        totalBytes = lenHeader?.toLongOrNull() ?: response.body?.contentLength() ?: -1L
+                        val rangesHeader = response.header("Accept-Ranges")
+                        acceptRanges = rangesHeader?.contains("bytes", ignoreCase = true) == true || totalBytes > 0
+                    }
                 }
+            } finally {
+                activeCalls.remove(call)
             }
         }
+        checkCancelled()
 
         // Eğer HEAD ile boyut alınamadıysa, Range: bytes=0-0 ile sorgula
         if (totalBytes <= 0) {
@@ -563,36 +696,49 @@ class MediaDownloadManager(
                     .url(url)
                     .header("Range", "bytes=0-0")
                     .build()
-                AuraHttpClientProvider.mediaStreamClient.newCall(rangeProbe).execute().use { probeResponse ->
-                    if (probeResponse.code == 206) {
-                        acceptRanges = true
-                        val contentRange = probeResponse.header("Content-Range")
-                        if (contentRange != null && contentRange.contains("/")) {
-                            totalBytes = contentRange.substringAfterLast("/").trim().toLongOrNull() ?: -1L
+                val call = AuraHttpClientProvider.mediaStreamClient.newCall(rangeProbe)
+                activeCalls.add(call)
+                try {
+                    call.execute().use { probeResponse ->
+                        if (probeResponse.code == 206) {
+                            acceptRanges = true
+                            val contentRange = probeResponse.header("Content-Range")
+                            if (contentRange != null && contentRange.contains("/")) {
+                                totalBytes = contentRange.substringAfterLast("/").trim().toLongOrNull() ?: -1L
+                            }
+                        } else if (probeResponse.isSuccessful) {
+                            totalBytes = probeResponse.body?.contentLength() ?: -1L
                         }
-                    } else if (probeResponse.isSuccessful) {
-                        totalBytes = probeResponse.body?.contentLength() ?: -1L
                     }
+                } finally {
+                    activeCalls.remove(call)
                 }
             }
         }
+        checkCancelled()
 
         // 1 MB'tan büyük ve Range destekleyen içerikler için 4 paralel chunk indirme dene
         val canUseParallel = acceptRanges && totalBytes >= 1024 * 1024L
         val numChunks = if (canUseParallel) 4 else 1
 
         if (canUseParallel && numChunks > 1) {
-            val parallelSuccess = runCatching {
+            val parallelResult = runCatching {
                 downloadParallelChunks(url, targetFile, totalBytes, numChunks, onProgress)
-            }.onFailure { err ->
+            }
+            val err = parallelResult.exceptionOrNull()
+            if (err is CancellationException || cancelRequested.get()) {
+                throw CancellationException("Download cancelled by user")
+            }
+            if (err != null) {
                 Log.w(TAG, "Paralel chunk indirme uyarısı, tekli akışa geçiliyor: ${err.message}")
-            }.isSuccess
+            }
 
-            if (parallelSuccess && targetFile.exists() && targetFile.length() > 0L) {
+            if (parallelResult.isSuccess && targetFile.exists() && targetFile.length() > 0L) {
                 return@withContext
             }
         }
 
+        checkCancelled()
         // Yedek / Doğrudan: Tekil akış ile indirme
         downloadSingleStreamToFile(url, targetFile, totalBytes, onProgress)
     }
@@ -629,61 +775,71 @@ class MediaDownloadManager(
         try {
             val jobs = ranges.mapIndexed { index, (start, end) ->
                 async(Dispatchers.IO) {
+                    checkCancelled()
                     val request = Request.Builder()
                         .url(url)
                         .header("Range", "bytes=$start-$end")
                         .build()
 
-                    AuraHttpClientProvider.mediaStreamClient.newCall(request).execute().use { response ->
-                        if (response.code != 206) {
-                            throw IllegalStateException("Range yanıtı 206 değil: ${response.code}")
-                        }
-                        val body = response.body ?: throw IllegalStateException("Boş chunk yanıtı")
-                        body.byteStream().use { input ->
-                            FileOutputStream(partFiles[index]).use { output ->
-                                val buffer = ByteArray(16 * 1024)
-                                while (true) {
-                                    val read = input.read(buffer)
-                                    if (read == -1) break
-                                    output.write(buffer, 0, read)
-                                    val currentTotal = downloadedBytesAtomic.addAndGet(read.toLong())
+                    val call = AuraHttpClientProvider.mediaStreamClient.newCall(request)
+                    activeCalls.add(call)
+                    try {
+                        call.execute().use { response ->
+                            if (response.code != 206) {
+                                throw IllegalStateException("Range yanıtı 206 değil: ${response.code}")
+                            }
+                            val body = response.body ?: throw IllegalStateException("Boş chunk yanıtı")
+                            body.byteStream().use { input ->
+                                FileOutputStream(partFiles[index]).use { output ->
+                                    val buffer = ByteArray(16 * 1024)
+                                    while (true) {
+                                        checkCancelled()
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        output.write(buffer, 0, read)
+                                        val currentTotal = downloadedBytesAtomic.addAndGet(read.toLong())
 
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastSpeedCalcTime >= 250) {
-                                        synchronized(downloadedBytesAtomic) {
-                                            if (now - lastSpeedCalcTime >= 250) {
-                                                val deltaBytes = currentTotal - lastSpeedBytes
-                                                val deltaTime = now - lastSpeedCalcTime
-                                                if (deltaTime > 0) {
-                                                    val bytesPerSec = (deltaBytes * 1000.0) / deltaTime
-                                                    currentSpeedText = formatSpeed(bytesPerSec)
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastSpeedCalcTime >= 250) {
+                                            synchronized(downloadedBytesAtomic) {
+                                                if (now - lastSpeedCalcTime >= 250) {
+                                                    val deltaBytes = currentTotal - lastSpeedBytes
+                                                    val deltaTime = now - lastSpeedCalcTime
+                                                    if (deltaTime > 0) {
+                                                        val bytesPerSec = (deltaBytes * 1000.0) / deltaTime
+                                                        currentSpeedText = formatSpeed(bytesPerSec)
+                                                    }
+                                                    lastSpeedCalcTime = now
+                                                    lastSpeedBytes = currentTotal
                                                 }
-                                                lastSpeedCalcTime = now
-                                                lastSpeedBytes = currentTotal
+                                            }
+                                        }
+
+                                        if (totalBytes > 0 && !cancelRequested.get()) {
+                                            val percent = ((currentTotal * 100) / totalBytes).toInt().coerceIn(0, 100)
+                                            if (percent != lastReportedPercent) {
+                                                lastReportedPercent = percent
+                                                onProgress(percent, currentSpeedText)
                                             }
                                         }
                                     }
-
-                                    if (totalBytes > 0) {
-                                        val percent = ((currentTotal * 100) / totalBytes).toInt().coerceIn(0, 100)
-                                        if (percent != lastReportedPercent) {
-                                            lastReportedPercent = percent
-                                            onProgress(percent, currentSpeedText)
-                                        }
-                                    }
+                                    output.flush()
                                 }
-                                output.flush()
                             }
                         }
+                    } finally {
+                        activeCalls.remove(call)
                     }
                 }
             }
 
             jobs.awaitAll()
+            checkCancelled()
 
             // Tüm parçalar indiğinde tek dosyada birleştir
             FileOutputStream(targetFile).use { output ->
                 for (part in partFiles) {
+                    checkCancelled()
                     part.inputStream().use { input ->
                         input.copyTo(output)
                     }
@@ -707,52 +863,62 @@ class MediaDownloadManager(
         knownTotalBytes: Long,
         onProgress: (percent: Int, speedText: String) -> Unit
     ) {
+        checkCancelled()
         val request = Request.Builder().url(url).build()
-        AuraHttpClientProvider.mediaStreamClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException("HTTP ${response.code}: ${response.message}")
-            }
-            val body = response.body ?: throw IllegalStateException("Boş HTTP yanıtı")
-            val totalBytes = if (knownTotalBytes > 0) knownTotalBytes else body.contentLength()
-            var downloadedBytes = 0L
-            var lastReported = -1
-            var lastSpeedCalcTime = System.currentTimeMillis()
-            var lastSpeedBytes = 0L
-            var currentSpeedText = ""
+        val call = AuraHttpClientProvider.mediaStreamClient.newCall(request)
+        activeCalls.add(call)
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("HTTP ${response.code}: ${response.message}")
+                }
+                val body = response.body ?: throw IllegalStateException("Boş HTTP yanıtı")
+                val totalBytes = if (knownTotalBytes > 0) knownTotalBytes else body.contentLength()
+                var downloadedBytes = 0L
+                var lastReported = -1
+                var lastSpeedCalcTime = System.currentTimeMillis()
+                var lastSpeedBytes = 0L
+                var currentSpeedText = ""
 
-            body.byteStream().use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloadedBytes += read
+                body.byteStream().use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            checkCancelled()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloadedBytes += read
 
-                        val now = System.currentTimeMillis()
-                        if (now - lastSpeedCalcTime >= 250) {
-                            val deltaBytes = downloadedBytes - lastSpeedBytes
-                            val deltaTime = now - lastSpeedCalcTime
-                            if (deltaTime > 0) {
-                                val bytesPerSec = (deltaBytes * 1000.0) / deltaTime
-                                currentSpeedText = formatSpeed(bytesPerSec)
+                            val now = System.currentTimeMillis()
+                            if (now - lastSpeedCalcTime >= 250) {
+                                val deltaBytes = downloadedBytes - lastSpeedBytes
+                                val deltaTime = now - lastSpeedCalcTime
+                                if (deltaTime > 0) {
+                                    val bytesPerSec = (deltaBytes * 1000.0) / deltaTime
+                                    currentSpeedText = formatSpeed(bytesPerSec)
+                                }
+                                lastSpeedCalcTime = now
+                                lastSpeedBytes = downloadedBytes
                             }
-                            lastSpeedCalcTime = now
-                            lastSpeedBytes = downloadedBytes
-                        }
 
-                        if (totalBytes > 0) {
-                            val percent = ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
-                            if (percent != lastReported) {
-                                lastReported = percent
-                                onProgress(percent, currentSpeedText)
+                            if (totalBytes > 0 && !cancelRequested.get()) {
+                                val percent = ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
+                                if (percent != lastReported) {
+                                    lastReported = percent
+                                    onProgress(percent, currentSpeedText)
+                                }
                             }
                         }
+                        output.flush()
                     }
-                    output.flush()
+                }
+                if (!cancelRequested.get()) {
+                    onProgress(100, currentSpeedText)
                 }
             }
-            onProgress(100, currentSpeedText)
+        } finally {
+            activeCalls.remove(call)
         }
     }
 
@@ -1039,6 +1205,21 @@ class MediaDownloadManager(
     }
 
     /**
+     * İndirme bildirimindeki İptal düğmesine basıldığında DownloadCancelReceiver'ı tetikleyen PendingIntent üretir.
+     */
+    private fun createCancelDownloadPendingIntent(): PendingIntent {
+        val intent = Intent(context, DownloadCancelReceiver::class.java).apply {
+            action = ACTION_CANCEL_DOWNLOAD
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getBroadcast(context, 1002, intent, flags)
+    }
+
+    /**
      * İndirme ilerleme bildirimini sistem çekmecesinde ve kilit ekranında gösterir.
      */
     private fun showProgressNotification(
@@ -1047,7 +1228,7 @@ class MediaDownloadManager(
         indeterminate: Boolean,
         statusText: String? = null
     ) {
-        if (!hasNotificationPermission()) return
+        if (!hasNotificationPermission() || cancelRequested.get()) return
         val content = statusText ?: if (indeterminate) {
             context.getString(R.string.download_starting)
         } else {
@@ -1055,13 +1236,18 @@ class MediaDownloadManager(
         }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_PROGRESS_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_notification)
             .setContentTitle(title)
             .setContentText(content)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, progress, indeterminate)
             .setContentIntent(createOpenAppPendingIntent())
+            .addAction(
+                R.drawable.ic_notification_cancel,
+                context.getString(R.string.cancel),
+                createCancelDownloadPendingIntent()
+            )
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
 
@@ -1072,7 +1258,7 @@ class MediaDownloadManager(
 
     /**
      * İndirme bittiğinde aynı bildirimi 'İndirildi' başlığıyla günceller;
-     * kaydırarak silinebilir (swipe-to-dismiss) ve 5 saniye sonra otomatik kapanır.
+     * kaydırarak silinebilir (swipe-to-dismiss) ve 3 saniye sonra otomatik kapanır.
      */
     private fun showCompletedNotification(fileName: String) {
         if (!hasNotificationPermission()) return
@@ -1080,7 +1266,7 @@ class MediaDownloadManager(
             notificationManager.cancel(NOTIFICATION_ID)
         }
         val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETE_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_stat_notification)
             .setContentTitle(context.getString(R.string.download_complete_title))
             .setContentText(context.getString(R.string.download_complete_body, fileName))
             .setProgress(0, 0, false)
@@ -1103,7 +1289,7 @@ class MediaDownloadManager(
     private fun showFailedNotification(title: String, errorMessage: String) {
         if (!hasNotificationPermission()) return
         val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETE_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setSmallIcon(R.drawable.ic_stat_notification)
             .setContentTitle(context.getString(R.string.download_failed_title))
             .setContentText(errorMessage)
             .setStyle(NotificationCompat.BigTextStyle().bigText(errorMessage))

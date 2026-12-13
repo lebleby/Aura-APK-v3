@@ -2,11 +2,16 @@ package com.example
 
 import com.example.data.DirectAudioStream
 import com.example.data.DownloadProgressState
+import com.example.data.LastPlayedTrackState
 import com.example.data.VideoResolutionOption
 import com.example.player.AuraSleepTimerFormatter
 import com.example.player.AuraVolumeNormalizer
+import com.example.player.NowPlayingState
 import com.example.player.SleepTimerUiState
 import com.example.settings.AuraSettingsState
+import com.example.ui.SearchUiState
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -88,5 +93,45 @@ class AuraFeaturesVerificationTest {
 
         val video = VideoResolutionOption("720p", 720, "https://piped.example/v.mp4", "mp4", "video/mp4", isProxyStream = true)
         assertTrue(video.isProxyStream)
+    }
+
+    @Test
+    fun convertingStateTracksProgressPercentageAndSlowHint() {
+        val initial = DownloadProgressState.Converting(title = "Track", bitrateKbps = 192)
+        assertEquals(0, initial.progressPercent)
+        assertFalse(initial.showSlowHint)
+
+        val slow = initial.copy(progressPercent = 64, showSlowHint = true)
+        assertEquals(64, slow.progressPercent)
+        assertTrue(slow.showSlowHint)
+    }
+
+    @Test
+    fun lastPlayedTrackStateRoundTripsThroughJsonAndRestoredSessionDefaultsFalse() {
+        val original = LastPlayedTrackState(
+            trackId = "/storage/emulated/0/Music/Aura/song.mp3",
+            title = "Aura Song",
+            artist = "Aura",
+            thumbnailUrl = "https://example.com/thumb.jpg",
+            positionMs = 42_500L,
+            durationMs = 185_000L,
+            localFilePath = "/storage/emulated/0/Music/Aura/song.mp3"
+        )
+        val encoded = Json.encodeToString(original)
+        val decoded = Json.decodeFromString<LastPlayedTrackState>(encoded)
+        assertEquals(original, decoded)
+
+        val defaultNowPlaying = NowPlayingState()
+        assertFalse(defaultNowPlaying.isRestoredSession)
+    }
+
+    @Test
+    fun searchUiStateResetClearsResultsAndSearchFlag() {
+        val empty = SearchUiState()
+        assertEquals("", empty.query)
+        assertTrue(empty.results.isEmpty())
+        assertTrue(empty.suggestions.isEmpty())
+        assertFalse(empty.hasSearched)
+        assertNull(empty.nextPage)
     }
 }

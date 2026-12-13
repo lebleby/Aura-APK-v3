@@ -15,6 +15,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.AuraThemeType
 import com.example.data.DownloadServerMode
+import com.example.data.LastPlayedTrackState
 import com.example.data.LibrarySortOption
 import com.example.data.Mp3Quality
 import com.example.data.SearchHistoryHelper
@@ -68,6 +69,7 @@ class SettingsPreferences(private val context: Context) {
         private val KEY_EQ_PRESET_INDEX = intPreferencesKey("eq_preset_index")
         private val KEY_EQ_BAND_LEVELS = stringPreferencesKey("eq_band_levels_json")
         private val KEY_VOLUME_NORMALIZATION = booleanPreferencesKey("volume_normalization_enabled")
+        private val KEY_LAST_PLAYED_TRACK = stringPreferencesKey("last_played_track_json")
 
         val SUPPORTED_LANGUAGES = listOf("tr", "en", "es", "ar", "ru")
         private val json = Json { ignoreUnknownKeys = true }
@@ -116,6 +118,14 @@ class SettingsPreferences(private val context: Context) {
     val searchHistoryFlow: Flow<List<String>> = context.auraDataStore.data.map { prefs ->
         val raw = prefs[KEY_SEARCH_HISTORY] ?: return@map emptyList()
         runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Uygulama yeniden açıldığında "Şimdi" sekmesinde gösterilecek son çalan parça durumunu yayınlar.
+     */
+    val lastPlayedTrackFlow: Flow<LastPlayedTrackState?> = context.auraDataStore.data.map { prefs ->
+        val raw = prefs[KEY_LAST_PLAYED_TRACK] ?: return@map null
+        runCatching { json.decodeFromString<LastPlayedTrackState>(raw) }.getOrNull()
     }
 
     /**
@@ -305,6 +315,24 @@ class SettingsPreferences(private val context: Context) {
     suspend fun setVolumeNormalizationEnabled(enabled: Boolean) {
         context.auraDataStore.edit { prefs ->
             prefs[KEY_VOLUME_NORMALIZATION] = enabled
+        }
+    }
+
+    /**
+     * Son çalan parçayı (kimlik, başlık, sanatçı, kapak, konum) DataStore'a kalıcı olarak kaydeder.
+     */
+    suspend fun setLastPlayedTrack(state: LastPlayedTrackState) {
+        context.auraDataStore.edit { prefs ->
+            prefs[KEY_LAST_PLAYED_TRACK] = json.encodeToString(state)
+        }
+    }
+
+    /**
+     * Kayıtlı son çalan parça bilgisini DataStore'dan temizler.
+     */
+    suspend fun clearLastPlayedTrack() {
+        context.auraDataStore.edit { prefs ->
+            prefs.remove(KEY_LAST_PLAYED_TRACK)
         }
     }
 }

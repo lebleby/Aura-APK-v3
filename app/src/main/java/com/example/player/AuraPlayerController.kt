@@ -83,7 +83,8 @@ data class NowPlayingState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val sourceType: PlaybackSourceType = PlaybackSourceType.NONE,
-    val isTestTone: Boolean = false
+    val isTestTone: Boolean = false,
+    val isRestoredSession: Boolean = false
 )
 
 /**
@@ -114,6 +115,7 @@ class AuraPlayerController(
     private var activeLibraryQueueItems: List<DownloadedMediaItem> = emptyList()
     private val unplayedRemoteIndices = mutableListOf<Int>()
     private val previewStreamUrls = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private var pendingPreviewInitialPositionMs: Long = 0L
 
     val equalizerManager = AuraEqualizerManager()
     val volumeNormalizer = AuraVolumeNormalizer()
@@ -132,6 +134,11 @@ class AuraPlayerController(
      * Uzak akış veya karma kuyrukta sıradaki parçaya geçilmesi gerektiğinde ViewModel tarafından atanır.
      */
     var onQueueTrackSwitchRequested: ((track: AuraTrackRef, index: Int, queue: List<AuraTrackRef>, sourceType: PlaybackSourceType) -> Unit)? = null
+
+    /**
+     * Uygulama yeniden açıldığında geri yüklenen son çalan parçada Oynat tuşuna basıldığında ViewModel tarafından atanır.
+     */
+    var onResumeRestoredTrackRequested: ((NowPlayingState) -> Unit)? = null
 
     init {
         AuraPlaybackBridge.attachController(this)
@@ -173,6 +180,11 @@ class AuraPlayerController(
                         if (playbackState == Player.STATE_ENDED) {
                             handlePreviewTrackEnded()
                         } else {
+                            if (playbackState == Player.STATE_READY && pendingPreviewInitialPositionMs > 0L) {
+                                val targetSeek = pendingPreviewInitialPositionMs
+                                pendingPreviewInitialPositionMs = 0L
+                                seekTo(targetSeek)
+                            }
                             val dur = if (playbackState == Player.STATE_READY) {
                                 duration.coerceAtLeast(_nowPlayingState.value.durationMs)
                             } else {
@@ -366,7 +378,8 @@ class AuraPlayerController(
         directStreamUrl: String?,
         queue: List<AuraTrackRef>? = null,
         queueIndex: Int = 0,
-        sourceType: PlaybackSourceType = PlaybackSourceType.PREVIEW
+        sourceType: PlaybackSourceType = PlaybackSourceType.PREVIEW,
+        initialPositionMs: Long = 0L
     ) {
         if (directStreamUrl.isNullOrBlank()) {
             val errMsg = "Akış URL'si boş veya geçersiz olduğu için oynatılamıyor."
@@ -387,6 +400,7 @@ class AuraPlayerController(
 
         stopLibraryPlayback(clearNowPlaying = false)
         usingPreviewPlayer = true
+        pendingPreviewInitialPositionMs = initialPositionMs.coerceAtLeast(0L)
 
         previewPlayer.stop()
         previewPlayer.clearMediaItems()
@@ -412,10 +426,11 @@ class AuraPlayerController(
             currentIndex = resolvedIndex,
             isPlaying = false,
             isBuffering = true,
-            positionMs = 0L,
+            positionMs = pendingPreviewInitialPositionMs,
             durationMs = (track.durationSeconds * 1000L).coerceAtLeast(0L),
             sourceType = sourceType,
-            isTestTone = false
+            isTestTone = false,
+            isRestoredSession = false
         )
 
         val artworkUri = track.thumbnailUrl.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -448,7 +463,8 @@ class AuraPlayerController(
         track: YouTubeTrackResult,
         queue: List<AuraTrackRef>? = null,
         queueIndex: Int = 0,
-        sourceType: PlaybackSourceType = PlaybackSourceType.PREVIEW
+        sourceType: PlaybackSourceType = PlaybackSourceType.PREVIEW,
+        initialPositionMs: Long = 0L
     ) {
         stopLibraryPlayback(clearNowPlaying = false)
         usingPreviewPlayer = true
@@ -469,10 +485,11 @@ class AuraPlayerController(
             currentIndex = resolvedIndex,
             isPlaying = false,
             isBuffering = true,
-            positionMs = 0L,
+            positionMs = initialPositionMs.coerceAtLeast(0L),
             durationMs = (track.durationSeconds * 1000L).coerceAtLeast(0L),
             sourceType = sourceType,
-            isTestTone = false
+            isTestTone = false,
+            isRestoredSession = false
         )
     }
 
@@ -549,7 +566,8 @@ class AuraPlayerController(
         startIndex: Int,
         uriSchemeMode: UriSchemeMode,
         sourceType: PlaybackSourceType,
-        forceShuffle: Boolean? = null
+        forceShuffle: Boolean? = null,
+        initialPositionMs: Long = 0L
     ) {
         if (queue.isEmpty()) return
         val clampedStart = startIndex.coerceIn(0, queue.lastIndex)
@@ -588,16 +606,17 @@ class AuraPlayerController(
 
         val effectiveShuffle = forceShuffle ?: _nowPlayingState.value.shuffleEnabled
         val effectiveRepeat = _nowPlayingState.value.repeatMode
+        val safeInitialPos = initialPositionMs.coerceAtLeast(0L)
 
         libraryPlayer.stop()
         libraryPlayer.clearMediaItems()
-        libraryPlayer.setMediaItems(matchedPairs.map { it.third }, startMediaIdx, 0L)
+        libraryPlayer.setMediaItems(matchedPairs.map { it.third }, startMediaIdx, safeInitialPos)
         libraryPlayer.shuffleModeEnabled = effectiveShuffle
         libraryPlayer.repeatMode = effectiveRepeat
 
         Log.i(
             TAG,
-            "ExoPlayer yerel kuyruk yüklendi -> count=${matchedPairs.size}, start=$startMediaIdx, shuffleModeEnabled=$effectiveShuffle, repeatMode=$effectiveRepeat"
+            "ExoPlayer yerel kuyruk yüklendi -> count=${matchedPairs.size}, start=$startMediaIdx, pos=$safeInitialPos, shuffleModeEnabled=$effectiveShuffle, repeatMode=$effectiveRepeat"
         )
 
         val activeItem = matchedPairs[startMediaIdx].second
@@ -606,7 +625,7 @@ class AuraPlayerController(
             activeItem = activeItem,
             isPlaying = false,
             isTestTonePlaying = false,
-            positionMs = 0L,
+            positionMs = safeInitialPos,
             durationMs = activeItem.durationMs
         )
         _nowPlayingState.value = NowPlayingState(
@@ -615,12 +634,13 @@ class AuraPlayerController(
             currentIndex = startMediaIdx,
             isPlaying = false,
             isBuffering = true,
-            positionMs = 0L,
+            positionMs = safeInitialPos,
             durationMs = activeRef.durationMs.coerceAtLeast(activeItem.durationMs),
             shuffleEnabled = effectiveShuffle,
             repeatMode = effectiveRepeat,
             sourceType = sourceType,
-            isTestTone = false
+            isTestTone = false,
+            isRestoredSession = false
         )
 
         AuraPlaybackBridge.ensureSessionConnected(context)
@@ -635,7 +655,11 @@ class AuraPlayerController(
     /**
      * Kütüphaneden tekil video veya ses dosyasını oynatır.
      */
-    fun playLibraryItem(item: DownloadedMediaItem, uriSchemeMode: UriSchemeMode) {
+    fun playLibraryItem(
+        item: DownloadedMediaItem,
+        uriSchemeMode: UriSchemeMode,
+        initialPositionMs: Long = 0L
+    ) {
         stopPreview(clearNowPlaying = false)
         usingPreviewPlayer = false
         val uri = resolvePlayableUri(item, uriSchemeMode)
@@ -646,6 +670,7 @@ class AuraPlayerController(
 
         val effectiveShuffle = _nowPlayingState.value.shuffleEnabled
         val effectiveRepeat = _nowPlayingState.value.repeatMode
+        val safeInitialPos = initialPositionMs.coerceAtLeast(0L)
         activeLibraryQueueItems = listOf(item)
         val ref = item.toTrackRef(context.getString(R.string.library_channel_local))
 
@@ -663,7 +688,7 @@ class AuraPlayerController(
                     .build()
             )
             .build()
-        libraryPlayer.setMediaItem(mediaItem)
+        libraryPlayer.setMediaItem(mediaItem, safeInitialPos)
         libraryPlayer.shuffleModeEnabled = effectiveShuffle
         libraryPlayer.repeatMode = effectiveRepeat
 
@@ -671,7 +696,7 @@ class AuraPlayerController(
             activeItem = item,
             isPlaying = false,
             isTestTonePlaying = false,
-            positionMs = 0L,
+            positionMs = safeInitialPos,
             durationMs = item.durationMs
         )
         _nowPlayingState.value = NowPlayingState(
@@ -680,12 +705,13 @@ class AuraPlayerController(
             currentIndex = 0,
             isPlaying = false,
             isBuffering = true,
-            positionMs = 0L,
+            positionMs = safeInitialPos,
             durationMs = item.durationMs,
             shuffleEnabled = effectiveShuffle,
             repeatMode = effectiveRepeat,
             sourceType = PlaybackSourceType.LIBRARY,
-            isTestTone = false
+            isTestTone = false,
+            isRestoredSession = false
         )
 
         AuraPlaybackBridge.ensureSessionConnected(context)
@@ -776,9 +802,45 @@ class AuraPlayerController(
     }
 
     /**
+     * Uygulama yeniden açıldığında DataStore'dan okunan son çalan parçayı otomatik başlatmadan "Şimdi" sekmesine yükler.
+     */
+    fun restoreLastPlayedTrack(
+        track: AuraTrackRef,
+        positionMs: Long,
+        durationMs: Long,
+        sourceType: PlaybackSourceType
+    ) {
+        // Halihazırda aktif oynatım varsa üzerine yazma
+        if (_nowPlayingState.value.activeTrack != null && !_nowPlayingState.value.isRestoredSession) return
+        val safeDuration = durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(0L)
+        val safePosition = positionMs.coerceIn(0L, safeDuration.coerceAtLeast(positionMs))
+        usingPreviewPlayer = false
+        _nowPlayingState.value = NowPlayingState(
+            activeTrack = track,
+            queue = listOf(track),
+            currentIndex = 0,
+            isPlaying = false,
+            isBuffering = false,
+            positionMs = safePosition,
+            durationMs = safeDuration,
+            shuffleEnabled = _nowPlayingState.value.shuffleEnabled,
+            repeatMode = _nowPlayingState.value.repeatMode,
+            sourceType = sourceType,
+            isTestTone = false,
+            isRestoredSession = true
+        )
+        syncWidgetState()
+    }
+
+    /**
      * Birleşik Mini Oynatıcı veya Tam Ekran oynatıcıda oynat/duraklat geçişi yapar.
      */
     fun toggleNowPlayingPlayPause() {
+        val current = _nowPlayingState.value
+        if (current.isRestoredSession) {
+            onResumeRestoredTrackRequested?.invoke(current)
+            return
+        }
         if (usingPreviewPlayer) {
             togglePreviewPlayPause()
         } else {
@@ -827,6 +889,10 @@ class AuraPlayerController(
      */
     fun seekTo(positionMs: Long) {
         val target = positionMs.coerceAtLeast(0L)
+        if (_nowPlayingState.value.isRestoredSession) {
+            _nowPlayingState.value = _nowPlayingState.value.copy(positionMs = target)
+            return
+        }
         if (usingPreviewPlayer) {
             previewPlayer.seekTo(target)
         } else {

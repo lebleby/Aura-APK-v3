@@ -214,5 +214,9 @@
     <string name="settings_volume_normalization_desc">Parçalar arası ses seviyesi farklarını LoudnessEnhancer ile dengeler</string>
     <string name="qs_tile_playing">Çalıyor</string>
     <string name="qs_tile_paused">Duraklatıldı</string>
-    <string name="download_piped_fallback_status">Piped sunucusundan indiriliyor...</string>
+    <string name="download_piped_fallback_status">Downloading from Piped server…</string>
+    <string name="download_cancelled_toast">Download cancelled.</string>
+    <string name="download_converting_progress">Converting to MP3... %1$d%%</string>
+    <string name="download_converting_slow_hint">Conversion may take a bit longer, please wait...</string>
+    <string name="last_played_track_not_found">Last played track not found</string>
 </resources>

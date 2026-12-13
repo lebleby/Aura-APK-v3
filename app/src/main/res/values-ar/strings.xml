@@ -200,4 +200,8 @@
     <string name="qs_tile_playing">قيد التشغيل</string>
     <string name="qs_tile_paused">متوقف مؤقتاً</string>
     <string name="download_piped_fallback_status">جاري التنزيل من خادم Piped...</string>
+    <string name="download_cancelled_toast">تم إلغاء التنزيل.</string>
+    <string name="download_converting_progress">جارٍ التحويل إلى MP3... %1$d%%</string>
+    <string name="download_converting_slow_hint">قد يستغرق التحويل وقتاً أطول قليلاً، يرجى الانتظار...</string>
+    <string name="last_played_track_not_found">لم يتم العثور على آخر مقطع تم تشغيله</string>
 </resources>

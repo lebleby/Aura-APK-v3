@@ -12,6 +12,7 @@ import com.example.data.CollectionsRepository
 import com.example.data.DownloadProgressState
 import com.example.data.DownloadServerMode
 import com.example.data.DownloadedMediaItem
+import com.example.data.LastPlayedTrackState
 import com.example.data.LibraryFilterTab
 import com.example.data.LibraryRepository
 import com.example.data.LibrarySortOption
@@ -34,6 +35,7 @@ import com.example.player.PlaybackSourceType
 import com.example.player.SleepTimerUiState
 import com.example.settings.AuraSettingsState
 import com.example.settings.SettingsPreferences
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -48,7 +50,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Page
+import java.io.File
 
 /**
  * Arama sekmesinin UI durumunu tutar.
@@ -224,10 +228,16 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
     private var suggestionJob: Job? = null
+    private var searchJob: Job? = null
+    private var activeDownloadJob: Job? = null
+    private var autoDismissCompletedJob: Job? = null
     private var activeVideoItem: DownloadedMediaItem? = null
     private var streamPlaybackJob: Job? = null
     private var lastFailedMp3: Pair<YouTubeTrackResult, Mp3Quality>? = null
     private var lastFailedMp4: Pair<YouTubeTrackResult, VideoResolutionOption>? = null
+    private var lastPersistedTrackId: String? = null
+    private var lastPersistedPosMs: Long = -1L
+    private var lastPersistedAtMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -239,6 +249,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 bandLevelsMb = initialSettings.eqBandLevelsMb
             )
             playerController.volumeNormalizer.setEnabled(initialSettings.volumeNormalizationEnabled)
+            restoreLastPlayedTrackOnStartup()
             _isInitialReady.value = true
         }
         viewModelScope.launch {
@@ -251,8 +262,65 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarEvents.tryEmit(appContext.getString(R.string.sleep_timer_finished))
             }
         }
+        viewModelScope.launch {
+            MediaDownloadManager.globalCancelledEvents.collect {
+                activeDownloadJob?.cancel()
+                activeDownloadJob = null
+                autoDismissCompletedJob?.cancel()
+                _snackbarEvents.tryEmit(appContext.getString(R.string.download_cancelled_toast))
+            }
+        }
+        viewModelScope.launch {
+            downloadState.collect { state ->
+                if (state is DownloadProgressState.Completed) {
+                    autoDismissCompletedJob?.cancel()
+                    autoDismissCompletedJob = viewModelScope.launch {
+                        delay(1000L)
+                        if (downloadManager.downloadState.value is DownloadProgressState.Completed) {
+                            downloadManager.resetDownloadState()
+                        }
+                    }
+                } else if (state !is DownloadProgressState.Idle) {
+                    autoDismissCompletedJob?.cancel()
+                }
+            }
+        }
+        viewModelScope.launch {
+            nowPlayingState.collect { state ->
+                val track = state.activeTrack
+                if (track == null || state.isTestTone || state.isRestoredSession || state.sourceType == PlaybackSourceType.NONE) {
+                    return@collect
+                }
+                val nowMs = System.currentTimeMillis()
+                val trackChanged = track.key != lastPersistedTrackId
+                val jumped = kotlin.math.abs(state.positionMs - lastPersistedPosMs) >= 2000L
+                val intervalElapsed = nowMs - lastPersistedAtMs >= 2000L
+                if (trackChanged || !state.isPlaying || jumped || intervalElapsed) {
+                    lastPersistedTrackId = track.key
+                    lastPersistedPosMs = state.positionMs
+                    lastPersistedAtMs = nowMs
+                    settingsPrefs.setLastPlayedTrack(
+                        LastPlayedTrackState(
+                            trackId = track.key,
+                            title = track.title,
+                            artist = track.channelName,
+                            thumbnailUrl = track.thumbnailUrl,
+                            positionMs = state.positionMs,
+                            durationMs = state.durationMs,
+                            localFilePath = track.localFilePath,
+                            videoWatchUrl = track.videoWatchUrl,
+                            mediaTypeName = track.mediaTypeName,
+                            sourceTypeName = state.sourceType.name
+                        )
+                    )
+                }
+            }
+        }
         playerController.onQueueTrackSwitchRequested = { track, index, queue, sourceType ->
             playQueueTrackRef(track = track, index = index, queue = queue, sourceType = sourceType)
+        }
+        playerController.onResumeRestoredTrackRequested = { restoredState ->
+            resumeRestoredTrack(restoredState)
         }
         refreshLibrary()
     }
@@ -295,14 +363,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Arama metnini ve önerileri temizler.
+     * Arama metnini, önerileri ve mevcut arama sonuçlarını temizleyerek boş duruma döner (arama geçmişini korur).
      */
     fun clearSearchQuery() {
         suggestionJob?.cancel()
-        _searchState.value = _searchState.value.copy(
-            query = "",
-            suggestions = emptyList()
-        )
+        searchJob?.cancel()
+        _searchState.value = SearchUiState()
     }
 
     /**
@@ -333,6 +399,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val q = (overrideQuery ?: _searchState.value.query).trim()
         if (q.isEmpty()) return
         suggestionJob?.cancel()
+        searchJob?.cancel()
 
         viewModelScope.launch {
             settingsPrefs.addSearchQuery(q)
@@ -347,7 +414,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             nextPage = null
         )
 
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             runCatching {
                 youTubeRepository.search(q)
             }.onSuccess { page ->
@@ -431,14 +498,16 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         track: YouTubeTrackResult,
         queue: List<AuraTrackRef>,
         queueIndex: Int,
-        sourceType: PlaybackSourceType
+        sourceType: PlaybackSourceType,
+        initialPositionMs: Long = 0L
     ) {
         streamPlaybackJob?.cancel()
         playerController.setPreviewLoading(
             track = track,
             queue = queue,
             queueIndex = queueIndex,
-            sourceType = sourceType
+            sourceType = sourceType,
+            initialPositionMs = initialPositionMs
         )
         streamPlaybackJob = viewModelScope.launch {
             runCatching {
@@ -454,7 +523,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     directStreamUrl = directStream.url,
                     queue = queue,
                     queueIndex = queueIndex,
-                    sourceType = sourceType
+                    sourceType = sourceType,
+                    initialPositionMs = initialPositionMs
                 )
             }.onFailure { err ->
                 if (err.message == YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE) {
@@ -478,10 +548,126 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Aktif oynatımı durdurur, kuyruğu temizler ve mini oynatıcıyı kapatır.
+     * Aktif oynatımı durdurur, kuyruğu temizler, kalıcı son çalan kaydını siler ve mini oynatıcıyı kapatır.
      */
     fun stopAndClearPlayback() {
+        lastPersistedTrackId = null
+        lastPersistedPosMs = -1L
         playerController.stopAndClearPlayback()
+        viewModelScope.launch {
+            settingsPrefs.clearLastPlayedTrack()
+        }
+    }
+
+    /**
+     * Uygulama başlangıcında DataStore'daki son çalan parçayı doğrular ve "Şimdi" sekmesine geri yükler.
+     */
+    private suspend fun restoreLastPlayedTrackOnStartup() {
+        val saved = settingsPrefs.lastPlayedTrackFlow.first() ?: return
+        val localPath = saved.localFilePath
+        if (!localPath.isNullOrBlank()) {
+            val fileExists = withContext(Dispatchers.IO) { File(localPath).exists() }
+            if (!fileExists) {
+                settingsPrefs.clearLastPlayedTrack()
+                _snackbarEvents.tryEmit(appContext.getString(R.string.last_played_track_not_found))
+                return
+            }
+        } else if (saved.videoWatchUrl.isNullOrBlank()) {
+            settingsPrefs.clearLastPlayedTrack()
+            _snackbarEvents.tryEmit(appContext.getString(R.string.last_played_track_not_found))
+            return
+        }
+
+        val trackRef = AuraTrackRef(
+            key = saved.trackId,
+            title = saved.title,
+            channelName = saved.artist,
+            thumbnailUrl = saved.thumbnailUrl,
+            durationMs = saved.durationMs,
+            videoWatchUrl = saved.videoWatchUrl,
+            localFilePath = saved.localFilePath,
+            mediaTypeName = saved.mediaTypeName
+        )
+        val sourceType = runCatching { PlaybackSourceType.valueOf(saved.sourceTypeName) }
+            .getOrDefault(PlaybackSourceType.LIBRARY)
+        lastPersistedTrackId = trackRef.key
+        lastPersistedPosMs = saved.positionMs
+        playerController.restoreLastPlayedTrack(
+            track = trackRef,
+            positionMs = saved.positionMs,
+            durationMs = saved.durationMs,
+            sourceType = sourceType
+        )
+    }
+
+    /**
+     * Geri yüklenmiş son çalan parçada Oynat düğmesine basıldığında dosyanın varlığını doğrulayıp kaldığı yerden başlatır.
+     */
+    private fun resumeRestoredTrack(state: NowPlayingState) {
+        val track = state.activeTrack ?: return
+        viewModelScope.launch {
+            val localPath = track.localFilePath
+            if (!localPath.isNullOrBlank()) {
+                val fileExists = withContext(Dispatchers.IO) { File(localPath).exists() }
+                if (!fileExists) {
+                    settingsPrefs.clearLastPlayedTrack()
+                    playerController.stopAndClearPlayback()
+                    refreshLibrary()
+                    _snackbarEvents.tryEmit(appContext.getString(R.string.last_played_track_not_found))
+                    return@launch
+                }
+                val loadedItems = _rawLibraryItems.value.ifEmpty {
+                    libraryRepository.loadLibraryMedia().also { _rawLibraryItems.value = it }
+                }
+                val matchedLocal = findLocalMediaForRef(track, loadedItems)
+                if (matchedLocal == null) {
+                    settingsPrefs.clearLastPlayedTrack()
+                    playerController.stopAndClearPlayback()
+                    _snackbarEvents.tryEmit(appContext.getString(R.string.last_played_track_not_found))
+                    return@launch
+                }
+                if (matchedLocal.mediaType == MediaType.VIDEO) {
+                    playerController.playLibraryItem(
+                        item = matchedLocal,
+                        uriSchemeMode = settingsState.value.uriSchemeMode,
+                        initialPositionMs = state.positionMs
+                    )
+                } else {
+                    playerController.playLocalAudioQueue(
+                        queue = listOf(track.copy(localFilePath = matchedLocal.filePath)),
+                        libraryItems = loadedItems,
+                        startIndex = 0,
+                        uriSchemeMode = settingsState.value.uriSchemeMode,
+                        sourceType = state.sourceType,
+                        initialPositionMs = state.positionMs
+                    )
+                }
+                return@launch
+            }
+
+            val watchUrl = track.videoWatchUrl
+            if (!watchUrl.isNullOrBlank()) {
+                val ytTrack = YouTubeTrackResult(
+                    id = track.key.hashCode().toString(),
+                    title = track.title,
+                    channelName = track.channelName,
+                    durationSeconds = (track.durationMs / 1000L).coerceAtLeast(0L),
+                    thumbnailUrl = track.thumbnailUrl,
+                    videoWatchUrl = watchUrl
+                )
+                startRemoteTrackStream(
+                    track = ytTrack,
+                    queue = listOf(track),
+                    queueIndex = 0,
+                    sourceType = state.sourceType,
+                    initialPositionMs = state.positionMs
+                )
+            } else {
+                settingsPrefs.clearLastPlayedTrack()
+                playerController.stopAndClearPlayback()
+                _snackbarEvents.tryEmit(appContext.getString(R.string.last_played_track_not_found))
+            }
+        }
     }
 
     /**
@@ -495,7 +681,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
      * Seçilen bit hızında MP3 indirme ve LAME dönüştürme işlemini başlatır.
      */
     fun startMp3Download(track: YouTubeTrackResult, quality: Mp3Quality) {
-        viewModelScope.launch {
+        activeDownloadJob?.cancel()
+        activeDownloadJob = viewModelScope.launch {
             val previewUrl = playerController.getCurrentPreviewStreamUrl(track.videoWatchUrl)
             val isFast = settingsState.value.fastDownloadEnabled
             val serverMode = settingsState.value.downloadServerMode
@@ -590,7 +777,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun startMp4Download(track: YouTubeTrackResult, option: VideoResolutionOption) {
         dismissMp4ResolutionSheet()
-        viewModelScope.launch {
+        activeDownloadJob?.cancel()
+        activeDownloadJob = viewModelScope.launch {
             val isFast = settingsState.value.fastDownloadEnabled
             val serverMode = settingsState.value.downloadServerMode
             val result = downloadManager.downloadVideoAsMp4(
@@ -628,7 +816,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             dismissDownloadBanner()
             return
         }
-        viewModelScope.launch {
+        activeDownloadJob?.cancel()
+        activeDownloadJob = viewModelScope.launch {
             if (mp3Pair != null) {
                 val (track, quality) = mp3Pair
                 YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
@@ -680,9 +869,21 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Devam eden indirme veya dönüştürme işlemini hemen iptal eder, kısmi dosyaları temizler ve bilgi verir.
+     */
+    fun cancelActiveDownload() {
+        autoDismissCompletedJob?.cancel()
+        downloadManager.cancelActiveDownload()
+        activeDownloadJob?.cancel()
+        activeDownloadJob = null
+        _snackbarEvents.tryEmit(appContext.getString(R.string.download_cancelled_toast))
+    }
+
+    /**
      * İndirme durum bandını sıfırlar.
      */
     fun dismissDownloadBanner() {
+        autoDismissCompletedJob?.cancel()
         lastFailedMp3 = null
         lastFailedMp4 = null
         downloadManager.resetDownloadState()

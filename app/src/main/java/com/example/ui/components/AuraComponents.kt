@@ -299,16 +299,11 @@ fun FloatingMiniPlayerBar(
     val cardShape = RoundedCornerShape(20.dp)
     val supportsHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    // Okunabilirlik koruması: koyu temalarda en az %68 koyu katman, aydınlık temada %80 buzlu katman
-    val protectiveOverlayColor = if (isLightTheme) {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.82f)
-    } else {
-        Color(0xFF0A0806).copy(alpha = 0.68f)
-    }
+    // Tam şeffaf yüzen görünüm: metin ve ikonlar için yalnızca yumuşak gölge koruması
     val textShadow = if (isLightTheme) {
-        Shadow(color = Color.White.copy(alpha = 0.45f), offset = Offset(0f, 1f), blurRadius = 2f)
+        Shadow(color = Color.White.copy(alpha = 0.65f), offset = Offset(0f, 1f), blurRadius = 3f)
     } else {
-        Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 1.5f), blurRadius = 4f)
+        Shadow(color = Color.Black.copy(alpha = 0.60f), offset = Offset(0f, 1.5f), blurRadius = 4f)
     }
 
     var cumulativeDragY by remember { mutableFloatStateOf(0f) }
@@ -330,36 +325,27 @@ fun FloatingMiniPlayerBar(
                     onDragCancel = { cumulativeDragY = 0f }
                 )
             }
-            .graphicsLayer {
-                shape = cardShape
-                clip = true
-            }
             .clip(cardShape)
             .clickable(onClick = onOpenNowPlaying)
             .testTag("floating_mini_player"),
         shape = cardShape,
         color = Color.Transparent,
         tonalElevation = 0.dp,
-        shadowElevation = 10.dp,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.linearGradient(
-                listOf(
-                    animatedDominantColor.copy(alpha = 0.45f),
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                )
-            )
-        )
+        shadowElevation = 0.dp,
+        border = null
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            // 1) Alt katman: Sadece bu kartın içine hapsedilmiş bulanık albüm kapağı ve baskın renk gradyanı
+            // 1) Alt katman: Kenarlıksız ve siyah örtüsüz, yalnızca yumuşak beyaz şeffaf + bulanık arka plan katmanı
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(cardShape)
                     .then(
                         if (supportsHardwareBlur) {
-                            Modifier.blur(radius = 22.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                            Modifier.blur(
+                                radius = 12.dp,
+                                edgeTreatment = BlurredEdgeTreatment(cardShape)
+                            )
                         } else {
                             Modifier
                         }
@@ -367,38 +353,23 @@ fun FloatingMiniPlayerBar(
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                animatedDominantColor.copy(alpha = if (supportsHardwareBlur) 0.48f else 0.34f),
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+                                Color.White.copy(alpha = 0.10f),
+                                animatedDominantColor.copy(alpha = 0.14f),
+                                Color.White.copy(alpha = 0.08f)
                             )
                         )
                     )
             ) {
-                if (supportsHardwareBlur && !track.thumbnailUrl.isNullOrBlank()) {
+                if (!track.thumbnailUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = track.thumbnailUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        alpha = 0.45f,
+                        alpha = if (supportsHardwareBlur) 0.24f else 0.14f,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
             }
-
-            // 2) Okunabilirlik koruma katmanı (%68+ koyu / %82 aydınlık buzlu cam perdesi)
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                protectiveOverlayColor,
-                                protectiveOverlayColor.copy(
-                                    alpha = (protectiveOverlayColor.alpha + 0.06f).coerceAtMost(0.92f)
-                                )
-                            )
-                        )
-                    )
-            )
 
             // 3) Ön plan içeriği (net metin, yüksek kontrast ikonlar ve ince ilerleme çubuğu)
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -808,6 +779,7 @@ fun DeletePlaylistConfirmDialog(
 fun DownloadProgressBanner(
     state: DownloadProgressState,
     onDismiss: () -> Unit,
+    onCancelDownload: () -> Unit = {},
     onTryAnotherServer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -925,7 +897,27 @@ fun DownloadProgressBanner(
                             }
                         )
                         Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            LinearProgressIndicator(modifier = Modifier.weight(1f))
+                            Spacer(Modifier.width(6.dp))
+                            IconButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(36.dp)
+                                    .testTag("cancel_download_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.cancel),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                     is DownloadProgressState.Downloading -> {
                         if (!state.serverStatusText.isNullOrBlank()) {
@@ -958,19 +950,72 @@ fun DownloadProgressBanner(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { state.progressPercent / 100f },
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
-                        )
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { state.progressPercent / 100f },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            IconButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(36.dp)
+                                    .testTag("cancel_download_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.cancel),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                     is DownloadProgressState.Converting -> {
                         Text(
-                            text = stringResource(R.string.download_converting, state.bitrateKbps),
+                            text = stringResource(R.string.download_converting_progress, state.progressPercent),
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.testTag("conversion_progress_text")
                         )
                         Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { state.progressPercent.coerceIn(0, 100) / 100f },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            IconButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(36.dp)
+                                    .testTag("cancel_download_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.cancel),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (state.showSlowHint) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.download_converting_slow_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("conversion_slow_hint")
+                            )
+                        }
                     }
                     is DownloadProgressState.Completed -> {
                         Text(
