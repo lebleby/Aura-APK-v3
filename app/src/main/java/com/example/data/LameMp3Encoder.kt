@@ -74,7 +74,7 @@ object LameMp3Encoder {
                     .setOutSampleRate(sr)
                     .setOutChannels(safeCh)
                     .setOutBitrate(targetBitrateKbps)
-                    .setQuality(2)
+                    .setQuality(7)
                     .build()
             }
 

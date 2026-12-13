@@ -1076,16 +1076,19 @@ class MediaDownloadManager(
      */
     private fun showCompletedNotification(fileName: String) {
         if (!hasNotificationPermission()) return
+        runCatching {
+            notificationManager.cancel(NOTIFICATION_ID)
+        }
         val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETE_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle(context.getString(R.string.download_complete_title))
             .setContentText(context.getString(R.string.download_complete_body, fileName))
             .setProgress(0, 0, false)
-            .setOngoing(false) // Kaydırarak kapatılabilir ve bildirim çekmecesi 'Tümünü Temizle' ile silinebilir
-            .setAutoCancel(true) // Dokunulduğunda otomatik kapanır
-            .setTimeoutAfter(5000L) // 5 saniye sonra otomatik kapanır
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setTimeoutAfter(3000L)
             .setContentIntent(createOpenAppPendingIntent())
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC) // Kilit ekranında tam görünür
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
 
         runCatching {
