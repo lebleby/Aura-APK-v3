@@ -304,6 +304,6 @@ class AuraFeaturesVerificationTest {
         assertFalse(state.isLoadingForYouMore)
         assertTrue(state.canLoadMoreQuickPicks)
         assertFalse(state.canLoadMoreForYou)
-        assertEquals(3, com.example.data.HomeFeedSectionType.entries.size)
+        assertEquals(4, com.example.data.HomeFeedSectionType.entries.size)
     }
 }

@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -107,7 +109,6 @@ import com.example.ui.components.LibrarySortBottomSheet
 import com.example.ui.components.Mp4ResolutionBottomSheet
 import com.example.ui.components.SleepTimerBottomSheet
 import com.example.ui.components.TrackInfoDialog
-import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.OnboardingScreen
@@ -350,18 +351,18 @@ fun AuraAppRoot(
         }
     }
 
-    val isMainTabRoute = currentDestination?.hasRoute<HomeRoute>() == true ||
-        currentDestination?.hasRoute<SearchRoute>() == true ||
+    val isMainTabRoute = currentDestination?.hasRoute<SearchRoute>() == true ||
         currentDestination?.hasRoute<PlayerRoute>() == true ||
         currentDestination?.hasRoute<LibraryRoute>() == true
     val isPlayerOrVideo = currentDestination?.hasRoute<PlayerRoute>() == true ||
         currentDestination?.hasRoute<NowPlayingRoute>() == true ||
         currentDestination?.hasRoute<VideoPlayerRoute>() == true
-    val showMiniPlayer = nowPlayingState.activeTrack != null && !isPlayerOrVideo
+    val isMiniPlayerDismissed by viewModel.isMiniPlayerDismissed.collectAsStateWithLifecycle()
+    val showMiniPlayer = nowPlayingState.activeTrack != null && !isPlayerOrVideo && !isMiniPlayerDismissed
 
     val minimizePlayerToTab: () -> Unit = {
         if (!navController.popBackStack()) {
-            navController.navigate(HomeRoute) {
+            navController.navigate(SearchRoute) {
                 popUpTo(navController.graph.findStartDestination().id) {
                     saveState = true
                 }
@@ -454,34 +455,9 @@ fun AuraAppRoot(
                                         tonalElevation = 0.dp,
                                         windowInsets = NavigationBarDefaults.windowInsets
                                     ) {
-                                        val onHome = currentDestination?.hasRoute<HomeRoute>() == true
                                         val onSearch = currentDestination?.hasRoute<SearchRoute>() == true
                                         val onPlayer = currentDestination?.hasRoute<PlayerRoute>() == true
                                         val onLibrary = currentDestination?.hasRoute<LibraryRoute>() == true
-
-                                        NavigationBarItem(
-                                            selected = onHome,
-                                            onClick = {
-                                                navController.navigate(HomeRoute) {
-                                                    popUpTo(navController.graph.findStartDestination().id) {
-                                                        saveState = true
-                                                    }
-                                                    launchSingleTop = true
-                                                    restoreState = true
-                                                }
-                                            },
-                                            icon = {
-                                                Icon(
-                                                    imageVector = if (onHome) Icons.Rounded.Home else Icons.Outlined.Home,
-                                                    contentDescription = stringResource(R.string.nav_home),
-                                                    modifier = Modifier.size(28.dp)
-                                                )
-                                            },
-                                            label = null,
-                                            alwaysShowLabel = false,
-                                            colors = navItemColors,
-                                            modifier = Modifier.testTag("nav_tab_home")
-                                        )
 
                                         NavigationBarItem(
                                             selected = onSearch,
@@ -569,30 +545,9 @@ fun AuraAppRoot(
                                     NavigationRail(
                                         containerColor = MaterialTheme.colorScheme.surface
                                     ) {
-                                        val onHome = currentDestination?.hasRoute<HomeRoute>() == true
                                         val onSearch = currentDestination?.hasRoute<SearchRoute>() == true
                                         val onPlayer = currentDestination?.hasRoute<PlayerRoute>() == true
                                         val onLibrary = currentDestination?.hasRoute<LibraryRoute>() == true
-
-                                        NavigationRailItem(
-                                            selected = onHome,
-                                            onClick = {
-                                                navController.navigate(HomeRoute) {
-                                                    popUpTo(navController.graph.findStartDestination().id) {
-                                                        saveState = true
-                                                    }
-                                                    launchSingleTop = true
-                                                    restoreState = true
-                                                }
-                                            },
-                                            icon = {
-                                                Icon(
-                                                    imageVector = if (onHome) Icons.Rounded.Home else Icons.Outlined.Home,
-                                                    contentDescription = stringResource(R.string.nav_home)
-                                                )
-                                            },
-                                            label = { Text(stringResource(R.string.nav_home)) }
-                                        )
 
                                         NavigationRailItem(
                                             selected = onSearch,
@@ -669,7 +624,7 @@ fun AuraAppRoot(
                                 ) {
                                 NavHost(
                                     navController = navController,
-                                    startDestination = HomeRoute,
+                                    startDestination = SearchRoute,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .then(
@@ -685,30 +640,6 @@ fun AuraAppRoot(
                                             }
                                         )
                                 ) {
-                                    composable<HomeRoute> {
-                                        HomeScreen(
-                                            homeState = homeFeedState,
-                                            previewState = previewState,
-                                            activeDownloads = activeDownloads,
-                                            favoriteKeys = favoriteKeys,
-                                            defaultMp3Quality = settings.defaultMp3Quality,
-                                            hasMiniPlayer = showMiniPlayer,
-                                            onRefresh = { viewModel.loadHomeFeed(forceRefresh = true) },
-                                            onLoadMoreSection = viewModel::loadMoreHomeSection,
-                                            onPreviewTrack = viewModel::onHomeTrackPreviewClicked,
-                                            onDownloadMp3 = { track ->
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                                }
-                                                viewModel.startSmartMp3Download(track)
-                                            },
-                                            onOpenMp4Sheet = viewModel::openMp4ResolutionSheet,
-                                            onToggleFavorite = viewModel::toggleFavoriteSearchTrack,
-                                            onAddToPlaylist = viewModel::openAddToPlaylistFromSearch,
-                                            onOpenDownloadsSheet = viewModel::openActiveDownloadsSheet,
-                                            onOpenSettings = { navController.navigate(SettingsRoute) }
-                                        )
-                                    }
 
                                     composable<SearchRoute> {
                                         SearchScreen(
@@ -912,6 +843,20 @@ fun AuraAppRoot(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .fillMaxWidth()
+                                        .then(
+                                            if (showMiniPlayer) {
+                                                Modifier.pointerInput(Unit) {
+                                                    awaitPointerEventScope {
+                                                        while (true) {
+                                                            val event = awaitPointerEvent(PointerEventPass.Final)
+                                                            event.changes.forEach { it.consume() }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                 ) {
                                     androidx.compose.animation.AnimatedVisibility(
                                         visible = showMiniPlayer,
@@ -928,7 +873,7 @@ fun AuraAppRoot(
                                                     launchSingleTop = true
                                                 }
                                             },
-                                            onClose = viewModel::stopAndClearPlayback,
+                                            onClose = viewModel::dismissMiniPlayer,
                                             backdropLayer = backdropLayer,
                                             backdropRootOrigin = navContainerRootOrigin
                                         )

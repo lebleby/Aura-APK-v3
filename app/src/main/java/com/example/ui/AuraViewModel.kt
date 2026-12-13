@@ -198,6 +198,16 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private val _sheetsState = MutableStateFlow(ActionSheetsUiState())
     val sheetsState: StateFlow<ActionSheetsUiState> = _sheetsState.asStateFlow()
 
+    private val _isMiniPlayerDismissed = MutableStateFlow(false)
+    val isMiniPlayerDismissed: StateFlow<Boolean> = _isMiniPlayerDismissed.asStateFlow()
+
+    /**
+     * Mini oynatıcı çubuğunu gizler; arka plandaki müzik çalmaya kesintisiz devam eder.
+     */
+    fun dismissMiniPlayer() {
+        _isMiniPlayerDismissed.value = true
+    }
+
     private val _rawLibraryItems = MutableStateFlow<List<DownloadedMediaItem>>(emptyList())
     private val _librarySearchQuery = MutableStateFlow("")
     private val _selectedLibraryFilter = MutableStateFlow(LibraryFilterTab.ALL)
@@ -325,6 +335,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val nowMs = System.currentTimeMillis()
                 val trackChanged = track.key != lastPersistedTrackId
+                if (trackChanged) {
+                    _isMiniPlayerDismissed.value = false
+                }
                 val jumped = kotlin.math.abs(state.positionMs - lastPersistedPosMs) >= 2000L
                 val intervalElapsed = nowMs - lastPersistedAtMs >= 2000L
                 if (trackChanged || !state.isPlaying || jumped || intervalElapsed) {
@@ -707,6 +720,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         sourceType: PlaybackSourceType,
         initialPositionMs: Long = 0L
     ) {
+        _isMiniPlayerDismissed.value = false
         streamPlaybackJob?.cancel()
         viewModelScope.launch {
             settingsPrefs.addRecentlyPlayedTrack(track.toTrackRef())
@@ -1208,6 +1222,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         item: DownloadedMediaItem,
         onOpenVideoPlayer: (String) -> Unit
     ) {
+        _isMiniPlayerDismissed.value = false
         if (item.mediaType == MediaType.VIDEO) {
             activeVideoItem = item
             playerController.playLibraryItem(item, settingsState.value.uriSchemeMode)

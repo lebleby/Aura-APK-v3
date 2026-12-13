@@ -518,7 +518,7 @@ fun SearchScreen(
                         CircularProgressIndicator()
                     }
                 }
-                !searchState.hasSearched -> {
+                !searchState.hasSearched || searchState.query.isBlank() -> {
                     HomeFeedContent(
                         homeState = homeState,
                         previewState = previewState,

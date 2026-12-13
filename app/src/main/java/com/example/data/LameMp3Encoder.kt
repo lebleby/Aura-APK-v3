@@ -18,12 +18,13 @@ import java.nio.ByteOrder
  */
 object LameMp3Encoder {
     private const val TAG = "LameMp3Encoder"
-    private const val PCM_BATCH_SAMPLES = 8192
-    private const val FILE_IO_BUFFER_BYTES = 32768
+    private const val STREAM_CHUNK_SAMPLES = 2048
+    private const val FILE_IO_BUFFER_BYTES = 65536
+    private const val MP3_BUFFER_SIZE = 16384
 
     /**
-     * Kaynak ses dosyasını (M4A/WebM) PCM'e çözüp belirtilen bit hızında MP3 dosyasına kodlar.
-     * Başarılıysa ve çıktı dosyası boyutu > 0 ise true döner.
+     * Kaynak ses dosyasını (M4A/WebM) küçük parçalar halinde PCM'e çözüp
+     * belleğe biriktirmeden doğrudan çıktı MP3 dosyasına akış halinde (streaming) kodlar.
      */
     fun convertToMp3(
         inputFile: File,
@@ -96,31 +97,11 @@ object LameMp3Encoder {
             var accumulatedInputBytes = 0L
             var lastReportedPercent = -1
 
-            // En az 8192 örneklik yığın tamponları ile JNI geçiş yükünü azalt
-            var leftBatch = ShortArray(PCM_BATCH_SAMPLES * 2)
-            var rightBatch = ShortArray(PCM_BATCH_SAMPLES * 2)
-            var batchCount = 0
-            var mp3Buffer = ByteArray(FILE_IO_BUFFER_BYTES)
-            var pcmShortsReusable = ShortArray(8192)
-
-            fun flushBatchToLame(forceFlush: Boolean) {
-                if (batchCount <= 0) return
-                if (!forceFlush && batchCount < PCM_BATCH_SAMPLES) return
-                val lame = androidLame ?: return
-                val neededMp3Size = (7200 + batchCount * 1.25).toInt()
-                if (mp3Buffer.size < neededMp3Size) {
-                    mp3Buffer = ByteArray(neededMp3Size)
-                }
-                val encodedBytes = if (channelCount >= 2) {
-                    lame.encode(leftBatch, rightBatch, batchCount, mp3Buffer)
-                } else {
-                    lame.encode(leftBatch, leftBatch, batchCount, mp3Buffer)
-                }
-                if (encodedBytes > 0) {
-                    bos.write(mp3Buffer, 0, encodedBytes)
-                }
-                batchCount = 0
-            }
+            // Küçük sabit parçalar ile sıfır bellek biriktirme (streaming encode)
+            val leftChunk = ShortArray(STREAM_CHUNK_SAMPLES)
+            val rightChunk = ShortArray(STREAM_CHUNK_SAMPLES)
+            val mp3Buffer = ByteArray(MP3_BUFFER_SIZE)
+            var pcmShortsReusable = ShortArray(STREAM_CHUNK_SAMPLES * 2)
 
             onProgress(0)
 
@@ -130,7 +111,7 @@ object LameMp3Encoder {
                 }
 
                 if (!isInputEos) {
-                    val inputIndex = codec.dequeueInputBuffer(10_000L)
+                    val inputIndex = codec.dequeueInputBuffer(2500L)
                     if (inputIndex >= 0) {
                         val inputBuffer = codec.getInputBuffer(inputIndex)
                         if (inputBuffer != null) {
@@ -159,7 +140,7 @@ object LameMp3Encoder {
                     }
                 }
 
-                val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 2500L)
                 if (outputIndex >= 0) {
                     val outputBuffer = codec.getOutputBuffer(outputIndex)
                     if (outputBuffer != null && bufferInfo.size > 0) {
@@ -168,34 +149,43 @@ object LameMp3Encoder {
                         }
 
                         val byteCount = bufferInfo.size
-                        val shortCount = byteCount / 2
-                        if (pcmShortsReusable.size < shortCount) {
-                            pcmShortsReusable = ShortArray(shortCount)
+                        val totalShorts = byteCount / 2
+                        if (pcmShortsReusable.size < totalShorts) {
+                            pcmShortsReusable = ShortArray(totalShorts)
                         }
                         outputBuffer.position(bufferInfo.offset)
                         outputBuffer.limit(bufferInfo.offset + byteCount)
-                        val slice = outputBuffer.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                        slice.get(pcmShortsReusable, 0, shortCount)
+                        outputBuffer.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                            .get(pcmShortsReusable, 0, totalShorts)
 
                         val ch = channelCount.coerceAtLeast(1)
-                        val samplesPerChannel = shortCount / ch
-                        if (batchCount + samplesPerChannel > leftBatch.size) {
-                            val newCap = maxOf(leftBatch.size * 2, batchCount + samplesPerChannel)
-                            leftBatch = leftBatch.copyOf(newCap)
-                            rightBatch = rightBatch.copyOf(newCap)
-                        }
+                        val totalSamples = totalShorts / ch
+                        var offset = 0
 
-                        if (ch >= 2) {
-                            for (i in 0 until samplesPerChannel) {
-                                leftBatch[batchCount + i] = pcmShortsReusable[i * ch]
-                                rightBatch[batchCount + i] = pcmShortsReusable[i * ch + 1]
+                        // Akış halinde parça parça kodla ve doğrudan dosyaya yaz
+                        while (offset < totalSamples) {
+                            val chunkLen = minOf(STREAM_CHUNK_SAMPLES, totalSamples - offset)
+                            if (ch >= 2) {
+                                for (i in 0 until chunkLen) {
+                                    val idx = (offset + i) * ch
+                                    leftChunk[i] = pcmShortsReusable[idx]
+                                    rightChunk[i] = pcmShortsReusable[idx + 1]
+                                }
+                                val encoded = androidLame!!.encode(leftChunk, rightChunk, chunkLen, mp3Buffer)
+                                if (encoded > 0) {
+                                    bos.write(mp3Buffer, 0, encoded)
+                                }
+                            } else {
+                                for (i in 0 until chunkLen) {
+                                    leftChunk[i] = pcmShortsReusable[offset + i]
+                                }
+                                val encoded = androidLame!!.encode(leftChunk, leftChunk, chunkLen, mp3Buffer)
+                                if (encoded > 0) {
+                                    bos.write(mp3Buffer, 0, encoded)
+                                }
                             }
-                        } else {
-                            System.arraycopy(pcmShortsReusable, 0, leftBatch, batchCount, samplesPerChannel)
+                            offset += chunkLen
                         }
-                        batchCount += samplesPerChannel
-
-                        flushBatchToLame(forceFlush = false)
 
                         val percent = when {
                             totalDurationUs > 0L ->
@@ -229,8 +219,6 @@ object LameMp3Encoder {
 
             if (isCancelled()) return false
 
-            flushBatchToLame(forceFlush = true)
-
             if (androidLame != null) {
                 val flushed = androidLame!!.flush(mp3Buffer)
                 if (flushed > 0) {
@@ -242,7 +230,7 @@ object LameMp3Encoder {
 
             outputMp3File.exists() && outputMp3File.length() > 0L
         } catch (e: Throwable) {
-            Log.e(TAG, "LAME MP3 kodlama hatası: ${e.message}", e)
+            Log.e(TAG, "LAME MP3 streaming kodlama hatası: ${e.message}", e)
             false
         } finally {
             runCatching { bos?.close() }

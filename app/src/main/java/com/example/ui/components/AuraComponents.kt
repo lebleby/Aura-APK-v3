@@ -95,6 +95,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -325,6 +326,14 @@ fun FloatingMiniPlayerBar(
             .onGloballyPositioned { coords ->
                 miniPlayerRootOrigin = coords.positionInRoot()
             }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
             .pointerInput(track.key) {
                 detectVerticalDragGestures(
                     onDragStart = { cumulativeDragY = 0f },
@@ -368,6 +377,13 @@ fun FloatingMiniPlayerBar(
                         }
                 )
             }
+
+            // Metin ve simgelerin okunabilirliğini sağlayan yarı saydam koyu örtü (cam efektini korur)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color.Black.copy(alpha = 0.3f))
+            )
 
             // Ön plan içeriği (hiçbir kutu/arka plan rengi olmadan doğrudan yüzen kapak, metin ve denetimler)
             Column(modifier = Modifier.fillMaxWidth()) {

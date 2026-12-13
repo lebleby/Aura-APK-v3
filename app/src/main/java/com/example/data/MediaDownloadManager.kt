@@ -431,13 +431,9 @@ class MediaDownloadManager(
                             showSlowHint = false
                         )
                     )
-                    showProgressNotification(
-                        ctx = ctx,
-                        title = track.title,
-                        progress = 0,
-                        indeterminate = false,
-                        statusText = context.getString(R.string.download_converting_progress, 0)
-                    )
+                    // Kullanıcı isteği: Ayrı "MP3'e dönüştürülüyor" sistem bildirimini kaldır,
+                    // yalnızca uygulama içi indirme çubuğunda göster.
+                    cancelNotification(ctx.notificationId)
 
                     runCatching { tempMp3File!!.delete() }
                     val lameSuccess = coroutineScope {
@@ -472,13 +468,6 @@ class MediaDownloadManager(
                                             progressPercent = percent,
                                             showSlowHint = slowHintShown
                                         )
-                                    )
-                                    showProgressNotification(
-                                        ctx = ctx,
-                                        title = track.title,
-                                        progress = percent,
-                                        indeterminate = false,
-                                        statusText = context.getString(R.string.download_converting_progress, percent)
                                     )
                                 }
                             )
