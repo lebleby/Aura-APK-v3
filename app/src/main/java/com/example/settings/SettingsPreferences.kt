@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.AuraThemeType
+import com.example.data.AuraTrackRef
 import com.example.data.DownloadServerMode
 import com.example.data.LastPlayedTrackState
 import com.example.data.LibrarySortOption
@@ -45,7 +46,8 @@ data class AuraSettingsState(
     val eqEnabled: Boolean = false,
     val eqPresetIndex: Int = 0,
     val eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0),
-    val volumeNormalizationEnabled: Boolean = false
+    val volumeNormalizationEnabled: Boolean = false,
+    val discoveryModeEnabled: Boolean = false
 )
 
 /**
@@ -70,6 +72,8 @@ class SettingsPreferences(private val context: Context) {
         private val KEY_EQ_BAND_LEVELS = stringPreferencesKey("eq_band_levels_json")
         private val KEY_VOLUME_NORMALIZATION = booleanPreferencesKey("volume_normalization_enabled")
         private val KEY_LAST_PLAYED_TRACK = stringPreferencesKey("last_played_track_json")
+        private val KEY_DISCOVERY_MODE = booleanPreferencesKey("discovery_mode_enabled")
+        private val KEY_RECENTLY_PLAYED = stringPreferencesKey("recently_played_tracks_json")
 
         val SUPPORTED_LANGUAGES = listOf("tr", "en", "es", "ar", "ru")
         private val json = Json { ignoreUnknownKeys = true }
@@ -108,8 +112,17 @@ class SettingsPreferences(private val context: Context) {
             eqEnabled = prefs[KEY_EQ_ENABLED] ?: false,
             eqPresetIndex = prefs[KEY_EQ_PRESET_INDEX] ?: 0,
             eqBandLevelsMb = eqBands,
-            volumeNormalizationEnabled = prefs[KEY_VOLUME_NORMALIZATION] ?: false
+            volumeNormalizationEnabled = prefs[KEY_VOLUME_NORMALIZATION] ?: false,
+            discoveryModeEnabled = prefs[KEY_DISCOVERY_MODE] ?: false
         )
+    }
+
+    /**
+     * Son çalınan parçaları reaktif olarak yayınlar.
+     */
+    val recentlyPlayedFlow: Flow<List<AuraTrackRef>> = context.auraDataStore.data.map { prefs ->
+        val raw = prefs[KEY_RECENTLY_PLAYED] ?: return@map emptyList()
+        runCatching { json.decodeFromString<List<AuraTrackRef>>(raw) }.getOrDefault(emptyList())
     }
 
     /**
@@ -333,6 +346,28 @@ class SettingsPreferences(private val context: Context) {
     suspend fun clearLastPlayedTrack() {
         context.auraDataStore.edit { prefs ->
             prefs.remove(KEY_LAST_PLAYED_TRACK)
+        }
+    }
+
+    /**
+     * Keşif Modu (Discovery Mode) tercihini kaydeder.
+     */
+    suspend fun setDiscoveryMode(enabled: Boolean) {
+        context.auraDataStore.edit { prefs ->
+            prefs[KEY_DISCOVERY_MODE] = enabled
+        }
+    }
+
+    /**
+     * Çalınan parçayı son çalanlar listesine (en fazla 15 öğe) kaydeder.
+     */
+    suspend fun addRecentlyPlayedTrack(track: AuraTrackRef) {
+        context.auraDataStore.edit { prefs ->
+            val current = prefs[KEY_RECENTLY_PLAYED]?.let { raw ->
+                runCatching { json.decodeFromString<List<AuraTrackRef>>(raw) }.getOrDefault(emptyList())
+            } ?: emptyList()
+            val updated = listOf(track) + current.filterNot { it.key == track.key }
+            prefs[KEY_RECENTLY_PLAYED] = json.encodeToString(updated.take(15))
         }
     }
 }

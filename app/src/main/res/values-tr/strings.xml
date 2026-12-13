@@ -219,4 +219,22 @@
     <string name="download_converting_progress">MP3\'e dönüştürülüyor... %%%1$d</string>
     <string name="download_converting_slow_hint">Dönüşüm biraz uzun sürebilir, lütfen bekleyin...</string>
     <string name="last_played_track_not_found">Son çalan şarkı bulunamadı</string>
+    <string name="nav_home">Ana Sayfa</string>
+    <string name="home_section_quick_picks">Hızlı Seçimler</string>
+    <string name="home_section_for_you">Senin İçin</string>
+    <string name="home_section_new_releases">Yeni Çıkanlar</string>
+    <string name="home_loading">Öneriler yükleniyor...</string>
+    <string name="home_empty_error">Öneriler şu anda yüklenemedi.</string>
+    <string name="home_retry">Tekrar Dene</string>
+    <string name="home_refresh">Yenile</string>
+    <string name="downloads_in_progress_banner">%1$d indirme devam ediyor...</string>
+    <string name="downloads_in_progress_single">1 indirme devam ediyor...</string>
+    <string name="downloads_tap_to_view">Görüntülemek için dokun</string>
+    <string name="active_downloads_sheet_title">Aktif İndirmeler</string>
+    <string name="downloads_queued_waiting">Sırada bekliyor...</string>
+    <string name="downloads_empty">Aktif indirme yok</string>
+    <string name="download_already_in_queue">Bu parça zaten indirme listesinde.</string>
+    <string name="settings_discovery_mode">Keşif Modu</string>
+    <string name="settings_discovery_mode_desc">Açık olduğunda \'Senin İçin\' akışı aynı türden yeni sanatçıları içerir</string>
+    <string name="home_section_similar_artists">Benzer Sanatçılar</string>
 </resources>

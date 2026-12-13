@@ -204,4 +204,19 @@
     <string name="download_converting_progress">جارٍ التحويل إلى MP3... %1$d%%</string>
     <string name="download_converting_slow_hint">قد يستغرق التحويل وقتاً أطول قليلاً، يرجى الانتظار...</string>
     <string name="last_played_track_not_found">لم يتم العثور على آخر مقطع تم تشغيله</string>
+    <string name="nav_home">الرئيسية</string>
+    <string name="home_section_quick_picks">اختيارات سريعة</string>
+    <string name="home_section_for_you">مقترحة لك</string>
+    <string name="home_section_new_releases">إصدارات جديدة</string>
+    <string name="home_loading">جاري تحميل التوصيات...</string>
+    <string name="home_empty_error">تعذر تحميل التوصيات حالياً.</string>
+    <string name="home_retry">إعادة المحاولة</string>
+    <string name="home_refresh">تحديث</string>
+    <string name="downloads_in_progress_banner">%1$d تنزيلات قيد التقدم...</string>
+    <string name="downloads_in_progress_single">تنزيل واحد قيد التقدم...</string>
+    <string name="downloads_tap_to_view">انقر للعرض</string>
+    <string name="active_downloads_sheet_title">التنزيلات النشطة</string>
+    <string name="downloads_queued_waiting">في قائمة الانتظار...</string>
+    <string name="downloads_empty">لا توجد تنزيلات نشطة</string>
+    <string name="download_already_in_queue">موجود بالفعل في قائمة التنزيل.</string>
 </resources>

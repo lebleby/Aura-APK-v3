@@ -107,6 +107,7 @@ fun SettingsScreen(
     onToggleFastDownload: (Boolean) -> Unit = {},
     onSelectDownloadServerMode: (DownloadServerMode) -> Unit = {},
     onToggleVolumeNormalization: (Boolean) -> Unit = {},
+    onToggleDiscoveryMode: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -283,6 +284,40 @@ fun SettingsScreen(
                         checked = settings.fastDownloadEnabled,
                         onCheckedChange = onToggleFastDownload,
                         modifier = Modifier.testTag("settings_fast_download_switch")
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onToggleDiscoveryMode(!settings.discoveryModeEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("settings_discovery_mode_row")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.StarOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_discovery_mode),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_discovery_mode_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.discoveryModeEnabled,
+                        onCheckedChange = onToggleDiscoveryMode,
+                        modifier = Modifier.testTag("settings_discovery_mode_switch")
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

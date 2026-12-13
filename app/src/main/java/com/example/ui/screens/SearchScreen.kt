@@ -84,24 +84,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.DownloadProgressState
+import com.example.data.DownloadTaskItem
+import com.example.data.HomeFeedSectionType
 import com.example.data.Mp3Quality
 import com.example.data.YouTubeTrackResult
 import com.example.player.PreviewPlayerState
+import com.example.ui.HomeFeedUiState
 import com.example.ui.SearchUiState
 import com.example.ui.components.AuraFormatters
-import com.example.ui.components.DownloadProgressBanner
+import com.example.ui.components.CompactMultiDownloadBanner
 import com.example.ui.components.FavoriteHeartButton
 
 /**
- * YouTube arama çubuğu, arama geçmişi, canlı öneriler, sonsuz sayfalama, favori ve çalma listesi eylemlerini içeren ana ekran.
+ * YouTube arama çubuğu, arama geçmişi, canlı öneriler, sonsuz sayfalama, favori ve çalma listesi eylemlerini içeren ekran.
+ * Arama temizlendiğinde veya henüz arama yapılmadığında varsayılan olarak Ana Sayfa akışını gösterir.
  */
 @Composable
 fun SearchScreen(
     searchState: SearchUiState,
+    homeState: HomeFeedUiState = HomeFeedUiState(),
     searchHistory: List<String>,
     previewState: PreviewPlayerState,
-    downloadState: DownloadProgressState,
+    activeDownloads: List<DownloadTaskItem>,
     favoriteKeys: Set<String>,
     defaultMp3Quality: Mp3Quality = Mp3Quality.Q192,
     hasMiniPlayer: Boolean,
@@ -113,13 +117,14 @@ fun SearchScreen(
     onClearAllHistory: () -> Unit,
     onLoadMore: () -> Unit,
     onPreviewClick: (YouTubeTrackResult) -> Unit,
+    onRefreshHomeFeed: () -> Unit = {},
+    onLoadMoreHomeSection: (HomeFeedSectionType) -> Unit = {},
+    onHomePreviewTrack: (YouTubeTrackResult, List<YouTubeTrackResult>) -> Unit = { _, _ -> },
     onDownloadMp3: (YouTubeTrackResult) -> Unit,
     onOpenMp4Sheet: (YouTubeTrackResult) -> Unit,
     onToggleFavorite: (YouTubeTrackResult) -> Unit,
     onAddToPlaylist: (YouTubeTrackResult) -> Unit,
-    onDismissDownloadBanner: () -> Unit,
-    onCancelDownload: () -> Unit = {},
-    onTryAnotherServer: () -> Unit = {},
+    onOpenDownloadsSheet: () -> Unit = {},
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -269,9 +274,14 @@ fun SearchScreen(
             },
             trailingIcon = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (searchState.query.isNotEmpty()) {
+                    if (searchState.query.isNotEmpty() || searchState.hasSearched) {
                         IconButton(
-                            onClick = onClearQuery,
+                            onClick = {
+                                isSearchFocused = false
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                onClearQuery()
+                            },
                             modifier = Modifier.testTag("clear_search_button")
                         ) {
                             Icon(
@@ -487,12 +497,10 @@ fun SearchScreen(
             }
         }
 
-        // İndirme Durum Bandı
-        DownloadProgressBanner(
-            state = downloadState,
-            onDismiss = onDismissDownloadBanner,
-            onCancelDownload = onCancelDownload,
-            onTryAnotherServer = onTryAnotherServer
+        // Çoklu İndirmeler İçin Kompakt Özet Banner (Dokunulunca Alt Sayfa Açar)
+        CompactMultiDownloadBanner(
+            tasks = activeDownloads,
+            onClick = onOpenDownloadsSheet
         )
 
         // Ana içerik alanı (Yükleniyor / Boş Durum / Sonuç Listesi)
@@ -511,7 +519,19 @@ fun SearchScreen(
                     }
                 }
                 !searchState.hasSearched -> {
-                    SearchEmptyHeroState(modifier = Modifier.align(Alignment.Center))
+                    HomeFeedContent(
+                        homeState = homeState,
+                        previewState = previewState,
+                        favoriteKeys = favoriteKeys,
+                        hasMiniPlayer = hasMiniPlayer,
+                        onRefresh = onRefreshHomeFeed,
+                        onLoadMoreSection = onLoadMoreHomeSection,
+                        onPreviewTrack = onHomePreviewTrack,
+                        onDownloadMp3 = onDownloadMp3,
+                        onOpenMp4Sheet = onOpenMp4Sheet,
+                        onToggleFavorite = onToggleFavorite,
+                        onAddToPlaylist = onAddToPlaylist
+                    )
                 }
                 searchState.results.isEmpty() -> {
                     Text(
@@ -531,7 +551,7 @@ fun SearchScreen(
                             start = 16.dp,
                             end = 16.dp,
                             top = 12.dp,
-                            bottom = (if (hasMiniPlayer) 24.dp else 20.dp) + navBarBottom
+                            bottom = (if (hasMiniPlayer) 96.dp else 20.dp) + navBarBottom
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier

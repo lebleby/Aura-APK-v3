@@ -244,6 +244,38 @@ data class SearchPageResult(
 )
 
 /**
+ * Ana Sayfa öneri akışındaki üç yatay bölüm türünü tanımlar.
+ */
+enum class HomeFeedSectionType {
+    QUICK_PICKS,
+    FOR_YOU,
+    NEW_RELEASES,
+    SIMILAR_ARTISTS
+}
+
+/**
+ * Ana Sayfa bölümlerinden tek bir sayfa için sonsuz kaydırma sonucunu taşır.
+ */
+data class HomeSectionPageResult(
+    val tracks: List<YouTubeTrackResult> = emptyList(),
+    val hasMore: Boolean = false
+)
+
+/**
+ * Ana Sayfa öneri akışındaki bölümleri (Hızlı Seçimler, Senin İçin, Yeni Çıkanlar, Benzer Sanatçılar) taşır.
+ */
+data class HomeFeedResult(
+    val quickPicks: List<YouTubeTrackResult> = emptyList(),
+    val forYou: List<YouTubeTrackResult> = emptyList(),
+    val newReleases: List<YouTubeTrackResult> = emptyList(),
+    val similarArtists: List<YouTubeTrackResult> = emptyList(),
+    val quickPicksCanLoadMore: Boolean = true,
+    val forYouCanLoadMore: Boolean = true,
+    val newReleasesCanLoadMore: Boolean = true,
+    val similarArtistsCanLoadMore: Boolean = true
+)
+
+/**
  * Doğrudan indirilebilir veya önizlenebilir ses akışı bilgisini tutar.
  */
 data class DirectAudioStream(
@@ -297,6 +329,20 @@ sealed class DownloadProgressState {
     ) : DownloadProgressState()
     data class Failed(val title: String, val errorMessage: String) : DownloadProgressState()
 }
+
+/**
+ * Aynı anda en fazla 3 eşzamanlı indirme görevini ve ilerleme durumunu temsil eder.
+ */
+data class DownloadTaskItem(
+    val taskId: String,
+    val track: YouTubeTrackResult,
+    val mediaLabel: String,
+    val state: DownloadProgressState,
+    val isAudio: Boolean = true,
+    val mp3Quality: Mp3Quality? = null,
+    val videoOption: VideoResolutionOption? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
 
 /**
  * Uygulama kapatılıp açıldığında "Şimdi" sekmesinde hatırlanacak son çalan parça durumu.

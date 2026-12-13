@@ -204,4 +204,19 @@
     <string name="download_converting_progress">Конвертация в MP3... %1$d%%</string>
     <string name="download_converting_slow_hint">Конвертация может занять немного больше времени, пожалуйста, подождите...</string>
     <string name="last_played_track_not_found">Последний воспроизведённый трек не найден</string>
+    <string name="nav_home">Главная</string>
+    <string name="home_section_quick_picks">Быстрый выбор</string>
+    <string name="home_section_for_you">Для вас</string>
+    <string name="home_section_new_releases">Новые релизы</string>
+    <string name="home_loading">Загрузка рекомендаций...</string>
+    <string name="home_empty_error">Не удалось загрузить рекомендации.</string>
+    <string name="home_retry">Повторить</string>
+    <string name="home_refresh">Обновить</string>
+    <string name="downloads_in_progress_banner">Идёт загрузок: %1$d...</string>
+    <string name="downloads_in_progress_single">Идёт 1 загрузка...</string>
+    <string name="downloads_tap_to_view">Нажмите для просмотра</string>
+    <string name="active_downloads_sheet_title">Активные загрузки</string>
+    <string name="downloads_queued_waiting">В очереди...</string>
+    <string name="downloads_empty">Нет активных загрузок</string>
+    <string name="download_already_in_queue">Уже в очереди загрузки.</string>
 </resources>

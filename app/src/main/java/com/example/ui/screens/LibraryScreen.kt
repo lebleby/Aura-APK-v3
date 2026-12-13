@@ -341,7 +341,7 @@ fun LibraryScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = 6.dp,
-                                    bottom = (if (hasMiniPlayer) 24.dp else 20.dp) + navBarBottom
+                                    bottom = (if (hasMiniPlayer) 96.dp else 20.dp) + navBarBottom
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier
@@ -417,7 +417,7 @@ fun LibraryScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = 6.dp,
-                                    bottom = (if (hasMiniPlayer) 24.dp else 20.dp) + navBarBottom
+                                    bottom = (if (hasMiniPlayer) 96.dp else 20.dp) + navBarBottom
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier
@@ -511,7 +511,7 @@ fun LibraryScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = 6.dp,
-                                    bottom = (if (hasMiniPlayer) 24.dp else 20.dp) + navBarBottom
+                                    bottom = (if (hasMiniPlayer) 96.dp else 20.dp) + navBarBottom
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier

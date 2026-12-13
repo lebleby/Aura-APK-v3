@@ -215,7 +215,7 @@ fun PlaylistDetailScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 8.dp,
-                    bottom = if (hasMiniPlayer) 24.dp else 20.dp
+                    bottom = if (hasMiniPlayer) 96.dp else 20.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier

@@ -11,7 +11,9 @@ import com.example.data.AuraTrackRef
 import com.example.data.CollectionsRepository
 import com.example.data.DownloadProgressState
 import com.example.data.DownloadServerMode
+import com.example.data.DownloadTaskItem
 import com.example.data.DownloadedMediaItem
+import com.example.data.HomeFeedSectionType
 import com.example.data.LastPlayedTrackState
 import com.example.data.LibraryFilterTab
 import com.example.data.LibraryRepository
@@ -53,6 +55,28 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Page
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Ana Sayfa öneri akışının (Hızlı Seçimler, Senin İçin, Yeni Çıkanlar) ve sonsuz kaydırma durumunun UI modelini tutar.
+ */
+data class HomeFeedUiState(
+    val quickPicks: List<YouTubeTrackResult> = emptyList(),
+    val forYou: List<YouTubeTrackResult> = emptyList(),
+    val newReleases: List<YouTubeTrackResult> = emptyList(),
+    val similarArtists: List<YouTubeTrackResult> = emptyList(),
+    val isLoadingQuickPicksMore: Boolean = false,
+    val isLoadingForYouMore: Boolean = false,
+    val isLoadingNewReleasesMore: Boolean = false,
+    val isLoadingSimilarArtistsMore: Boolean = false,
+    val canLoadMoreQuickPicks: Boolean = true,
+    val canLoadMoreForYou: Boolean = true,
+    val canLoadMoreNewReleases: Boolean = true,
+    val canLoadMoreSimilarArtists: Boolean = true,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
 
 /**
  * Arama sekmesinin UI durumunu tutar.
@@ -80,7 +104,8 @@ data class ActionSheetsUiState(
     val deleteConfirmPlaylist: AuraPlaylist? = null,
     val showLibrarySortSheet: Boolean = false,
     val showEqualizerSheet: Boolean = false,
-    val showSleepTimerSheet: Boolean = false
+    val showSleepTimerSheet: Boolean = false,
+    val showActiveDownloadsSheet: Boolean = false
 )
 
 /**
@@ -117,13 +142,19 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private val _isInitialReady = MutableStateFlow(false)
     val isInitialReady: StateFlow<Boolean> = _isInitialReady.asStateFlow()
 
-    val settingsState: StateFlow<AuraSettingsState> = settingsPrefs.settingsFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = AuraSettingsState()
-    )
+    private val _isThemeLoaded = MutableStateFlow(false)
+    val isThemeLoaded: StateFlow<Boolean> = _isThemeLoaded.asStateFlow()
+
+    private val _settingsState = MutableStateFlow(AuraSettingsState())
+    val settingsState: StateFlow<AuraSettingsState> = _settingsState.asStateFlow()
 
     val searchHistoryState: StateFlow<List<String>> = settingsPrefs.searchHistoryFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
+
+    val recentlyPlayedState: StateFlow<List<AuraTrackRef>> = settingsPrefs.recentlyPlayedFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = emptyList()
@@ -150,12 +181,16 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val downloadState = downloadManager.downloadState
+    val activeDownloadsState: StateFlow<List<DownloadTaskItem>> = downloadManager.activeDownloads
     val previewState = playerController.previewState
     val libraryPlayerState = playerController.libraryState
     val nowPlayingState: StateFlow<NowPlayingState> = playerController.nowPlayingState
     val equalizerState: StateFlow<EqualizerUiState> = playerController.equalizerManager.state
     val sleepTimerState: StateFlow<SleepTimerUiState> = AuraSleepTimerManager.state
     val lastStreamExtractionError: StateFlow<String?> = YouTubeRepository.lastStreamExtractionError
+
+    private val _homeFeedState = MutableStateFlow(HomeFeedUiState(isLoading = true))
+    val homeFeedState: StateFlow<HomeFeedUiState> = _homeFeedState.asStateFlow()
 
     private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
@@ -229,20 +264,28 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     private var suggestionJob: Job? = null
     private var searchJob: Job? = null
-    private var activeDownloadJob: Job? = null
-    private var autoDismissCompletedJob: Job? = null
+    private var paginationJob: Job? = null
+    private var homeFeedJob: Job? = null
+    private val homeSectionJobs = ConcurrentHashMap<HomeFeedSectionType, Job>()
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
     private var activeVideoItem: DownloadedMediaItem? = null
     private var streamPlaybackJob: Job? = null
-    private var lastFailedMp3: Pair<YouTubeTrackResult, Mp3Quality>? = null
-    private var lastFailedMp4: Pair<YouTubeTrackResult, VideoResolutionOption>? = null
     private var lastPersistedTrackId: String? = null
     private var lastPersistedPosMs: Long = -1L
     private var lastPersistedAtMs: Long = 0L
 
     init {
         viewModelScope.launch {
-            settingsPrefs.ensureInitialLocaleApplied()
+            // Ana UI çizilmeden önce DataStore'dan kayıtlı tema ve ayarları suspend olarak yükle (runBlocking yok)
             val initialSettings = settingsPrefs.settingsFlow.first()
+            _settingsState.value = initialSettings
+            _isThemeLoaded.value = true
+            launch {
+                settingsPrefs.settingsFlow.collect { latest ->
+                    _settingsState.value = latest
+                }
+            }
+            settingsPrefs.ensureInitialLocaleApplied()
             playerController.equalizerManager.syncFromPreferences(
                 enabled = initialSettings.eqEnabled,
                 presetIndex = initialSettings.eqPresetIndex,
@@ -251,6 +294,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             playerController.volumeNormalizer.setEnabled(initialSettings.volumeNormalizationEnabled)
             restoreLastPlayedTrackOnStartup()
             _isInitialReady.value = true
+            loadHomeFeed()
         }
         viewModelScope.launch {
             playerController.errorMessages.collect { err ->
@@ -263,26 +307,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            MediaDownloadManager.globalCancelledEvents.collect {
-                activeDownloadJob?.cancel()
-                activeDownloadJob = null
-                autoDismissCompletedJob?.cancel()
-                _snackbarEvents.tryEmit(appContext.getString(R.string.download_cancelled_toast))
-            }
-        }
-        viewModelScope.launch {
-            downloadState.collect { state ->
-                if (state is DownloadProgressState.Completed) {
-                    autoDismissCompletedJob?.cancel()
-                    autoDismissCompletedJob = viewModelScope.launch {
-                        delay(1000L)
-                        if (downloadManager.downloadState.value is DownloadProgressState.Completed) {
-                            downloadManager.resetDownloadState()
-                        }
-                    }
-                } else if (state !is DownloadProgressState.Idle) {
-                    autoDismissCompletedJob?.cancel()
+            MediaDownloadManager.globalCancelledEvents.collect { cancelledTaskId ->
+                if (cancelledTaskId != null) {
+                    downloadJobs.remove(cancelledTaskId)?.cancel()
+                } else {
+                    downloadJobs.values.forEach { it.cancel() }
+                    downloadJobs.clear()
                 }
+                _snackbarEvents.tryEmit(appContext.getString(R.string.download_cancelled_toast))
             }
         }
         viewModelScope.launch {
@@ -327,9 +359,13 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Arama çubuğundaki metin değiştikçe 2+ karakterden sonra gecikmeli canlı öneri getirir;
-     * hata veya boş sonuçta sessizce yerel arama geçmişini filtreler.
+     * metin tamamen temizlenirse arama sonuçlarını sıfırlayıp Ana Sayfa akışına döner.
      */
     fun onSearchQueryChanged(newQuery: String) {
+        if (newQuery.isEmpty() && _searchState.value.hasSearched) {
+            clearSearchQuery()
+            return
+        }
         _searchState.value = _searchState.value.copy(query = newQuery)
         suggestionJob?.cancel()
         val trimmed = newQuery.trim()
@@ -363,11 +399,178 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Arama metnini, önerileri ve mevcut arama sonuçlarını temizleyerek boş duruma döner (arama geçmişini korur).
+     * Keşif Modu (Discovery Mode) tercihini günceller ve ana sayfa akışını yeniler.
+     */
+    fun toggleDiscoveryMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsPrefs.setDiscoveryMode(enabled)
+            loadHomeFeed(forceRefresh = true)
+        }
+    }
+
+    /**
+     * Ana Sayfa için YouTube Music tarzı bölgesel "Hızlı Seçimler", kişiselleştirilmiş "Senin İçin",
+     * yerelleştirilmiş "Yeni Çıkanlar" ve "Benzer Sanatçılar" önerilerini yükler.
+     */
+    fun loadHomeFeed(forceRefresh: Boolean = false, silent: Boolean = false) {
+        if (!forceRefresh &&
+            (_homeFeedState.value.quickPicks.isNotEmpty() || _homeFeedState.value.forYou.isNotEmpty())
+        ) {
+            return
+        }
+        homeFeedJob?.cancel()
+        homeSectionJobs.values.forEach { it.cancel() }
+        homeSectionJobs.clear()
+        if (!silent) {
+            _homeFeedState.value = _homeFeedState.value.copy(
+                isLoading = true,
+                errorMessage = null
+            )
+        }
+        homeFeedJob = viewModelScope.launch {
+            val historyQueries = searchHistoryState.value.ifEmpty {
+                settingsPrefs.searchHistoryFlow.first()
+            }
+            val favoriteList = favoritesState.value.ifEmpty {
+                collectionsRepository.favoritesFlow.first()
+            }
+            val recentList = recentlyPlayedState.value.ifEmpty {
+                settingsPrefs.recentlyPlayedFlow.first()
+            }
+            val discMode = settingsState.value.discoveryModeEnabled
+            val langCode = _settingsState.value.languageCode
+
+            runCatching {
+                youTubeRepository.loadHomeFeed(
+                    searchHistoryQueries = historyQueries,
+                    favorites = favoriteList,
+                    recentlyPlayed = recentList,
+                    discoveryMode = discMode,
+                    preferredLanguageCode = langCode
+                )
+            }.onSuccess { feed ->
+                _homeFeedState.value = HomeFeedUiState(
+                    quickPicks = feed.quickPicks,
+                    forYou = feed.forYou,
+                    newReleases = feed.newReleases,
+                    similarArtists = feed.similarArtists,
+                    canLoadMoreQuickPicks = feed.quickPicksCanLoadMore,
+                    canLoadMoreForYou = feed.forYouCanLoadMore,
+                    canLoadMoreNewReleases = feed.newReleasesCanLoadMore,
+                    canLoadMoreSimilarArtists = feed.similarArtistsCanLoadMore,
+                    isLoading = false,
+                    errorMessage = null
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Ana sayfa akışı yüklenemedi: ${err.message}")
+                if (!silent ||
+                    (_homeFeedState.value.quickPicks.isEmpty() && _homeFeedState.value.forYou.isEmpty())
+                ) {
+                    _homeFeedState.value = _homeFeedState.value.copy(
+                        isLoading = false,
+                        errorMessage = appContext.getString(R.string.home_empty_error)
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Kullanıcı Ana Sayfa'daki yatay bir listenin sonuna kaydırdığında yeni şarkıları yükleyip sona ekler.
+     */
+    fun loadMoreHomeSection(section: HomeFeedSectionType) {
+        val current = _homeFeedState.value
+        val alreadyLoading = when (section) {
+            HomeFeedSectionType.QUICK_PICKS -> current.isLoadingQuickPicksMore
+            HomeFeedSectionType.FOR_YOU -> current.isLoadingForYouMore
+            HomeFeedSectionType.NEW_RELEASES -> current.isLoadingNewReleasesMore
+            HomeFeedSectionType.SIMILAR_ARTISTS -> current.isLoadingSimilarArtistsMore
+        }
+        val canLoad = when (section) {
+            HomeFeedSectionType.QUICK_PICKS -> current.canLoadMoreQuickPicks && current.quickPicks.isNotEmpty()
+            HomeFeedSectionType.FOR_YOU -> current.canLoadMoreForYou && current.forYou.isNotEmpty()
+            HomeFeedSectionType.NEW_RELEASES -> current.canLoadMoreNewReleases && current.newReleases.isNotEmpty()
+            HomeFeedSectionType.SIMILAR_ARTISTS -> current.canLoadMoreSimilarArtists && current.similarArtists.isNotEmpty()
+        }
+        if (alreadyLoading || !canLoad) return
+
+        _homeFeedState.value = when (section) {
+            HomeFeedSectionType.QUICK_PICKS -> current.copy(isLoadingQuickPicksMore = true)
+            HomeFeedSectionType.FOR_YOU -> current.copy(isLoadingForYouMore = true)
+            HomeFeedSectionType.NEW_RELEASES -> current.copy(isLoadingNewReleasesMore = true)
+            HomeFeedSectionType.SIMILAR_ARTISTS -> current.copy(isLoadingSimilarArtistsMore = true)
+        }
+
+        homeSectionJobs[section]?.cancel()
+        homeSectionJobs[section] = viewModelScope.launch {
+            runCatching {
+                youTubeRepository.loadMoreHomeSection(section)
+            }.onSuccess { page ->
+                val latest = _homeFeedState.value
+                _homeFeedState.value = when (section) {
+                    HomeFeedSectionType.QUICK_PICKS -> latest.copy(
+                        quickPicks = (latest.quickPicks + page.tracks).distinctBy { it.videoWatchUrl },
+                        isLoadingQuickPicksMore = false,
+                        canLoadMoreQuickPicks = page.hasMore
+                    )
+                    HomeFeedSectionType.FOR_YOU -> latest.copy(
+                        forYou = (latest.forYou + page.tracks).distinctBy { it.videoWatchUrl },
+                        isLoadingForYouMore = false,
+                        canLoadMoreForYou = page.hasMore
+                    )
+                    HomeFeedSectionType.NEW_RELEASES -> latest.copy(
+                        newReleases = (latest.newReleases + page.tracks).distinctBy { it.videoWatchUrl },
+                        isLoadingNewReleasesMore = false,
+                        canLoadMoreNewReleases = page.hasMore
+                    )
+                    HomeFeedSectionType.SIMILAR_ARTISTS -> latest.copy(
+                        similarArtists = (latest.similarArtists + page.tracks).distinctBy { it.videoWatchUrl },
+                        isLoadingSimilarArtistsMore = false,
+                        canLoadMoreSimilarArtists = page.hasMore
+                    )
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Ana sayfa bölüm devamı yüklenemedi [$section]: ${err.message}")
+                val latest = _homeFeedState.value
+                _homeFeedState.value = when (section) {
+                    HomeFeedSectionType.QUICK_PICKS -> latest.copy(isLoadingQuickPicksMore = false)
+                    HomeFeedSectionType.FOR_YOU -> latest.copy(isLoadingForYouMore = false)
+                    HomeFeedSectionType.NEW_RELEASES -> latest.copy(isLoadingNewReleasesMore = false)
+                    HomeFeedSectionType.SIMILAR_ARTISTS -> latest.copy(isLoadingSimilarArtistsMore = false)
+                }
+            }
+        }
+    }
+
+    /**
+     * Ana Sayfa öneri kartından parça tıklandığında ilgili bölüm kuyruğuyla ses önizlemesini başlatır.
+     */
+    fun onHomeTrackPreviewClicked(
+        track: YouTubeTrackResult,
+        sectionTracks: List<YouTubeTrackResult>
+    ) {
+        val active = previewState.value.activeTrack
+        if (active?.videoWatchUrl == track.videoWatchUrl) {
+            playerController.togglePreviewPlayPause()
+            return
+        }
+        val queue = sectionTracks.map { it.toTrackRef() }
+        val index = queue.indexOfFirst { it.key == track.videoWatchUrl }.coerceAtLeast(0)
+        startRemoteTrackStream(
+            track = track,
+            queue = queue.ifEmpty { listOf(track.toTrackRef()) },
+            queueIndex = index,
+            sourceType = PlaybackSourceType.PREVIEW
+        )
+    }
+
+    /**
+     * Arama metnini, önerileri ve mevcut arama sonuçlarını temizleyerek Ana Sayfa akışına döner (arama geçmişini korur).
      */
     fun clearSearchQuery() {
         suggestionJob?.cancel()
         searchJob?.cancel()
+        paginationJob?.cancel()
         _searchState.value = SearchUiState()
     }
 
@@ -400,9 +603,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         if (q.isEmpty()) return
         suggestionJob?.cancel()
         searchJob?.cancel()
+        paginationJob?.cancel()
 
         viewModelScope.launch {
             settingsPrefs.addSearchQuery(q)
+            loadHomeFeed(forceRefresh = true, silent = true)
         }
 
         _searchState.value = _searchState.value.copy(
@@ -448,7 +653,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         if (current.isSearching || current.isLoadingMore || current.query.isBlank()) return
 
         _searchState.value = current.copy(isLoadingMore = true)
-        viewModelScope.launch {
+        paginationJob?.cancel()
+        paginationJob = viewModelScope.launch {
             runCatching {
                 youTubeRepository.fetchNextPage(current.query, pageToken)
             }.onSuccess { pageResult ->
@@ -502,6 +708,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         initialPositionMs: Long = 0L
     ) {
         streamPlaybackJob?.cancel()
+        viewModelScope.launch {
+            settingsPrefs.addRecentlyPlayedTrack(track.toTrackRef())
+        }
         playerController.setPreviewLoading(
             track = track,
             queue = queue,
@@ -606,6 +815,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private fun resumeRestoredTrack(state: NowPlayingState) {
         val track = state.activeTrack ?: return
         viewModelScope.launch {
+            settingsPrefs.addRecentlyPlayedTrack(track)
             val localPath = track.localFilePath
             if (!localPath.isNullOrBlank()) {
                 val fileExists = withContext(Dispatchers.IO) { File(localPath).exists() }
@@ -678,43 +888,55 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Seçilen bit hızında MP3 indirme ve LAME dönüştürme işlemini başlatır.
+     * Seçilen bit hızında MP3 indirme ve LAME dönüştürme işlemini (en fazla 3 eşzamanlı görev) başlatır.
      */
     fun startMp3Download(track: YouTubeTrackResult, quality: Mp3Quality) {
-        activeDownloadJob?.cancel()
-        activeDownloadJob = viewModelScope.launch {
-            val previewUrl = playerController.getCurrentPreviewStreamUrl(track.videoWatchUrl)
-            val isFast = settingsState.value.fastDownloadEnabled
-            val serverMode = settingsState.value.downloadServerMode
-            val result = downloadManager.downloadAudioAsMp3(
-                track = track,
-                quality = quality,
-                fastDownload = isFast,
-                reuseStreamUrl = previewUrl,
-                serverMode = serverMode
-            )
-            when (result) {
-                is DownloadProgressState.Completed -> {
-                    lastFailedMp3 = null
-                    lastFailedMp4 = null
-                    refreshLibrary()
-                    val msg = result.warningMessage
-                        ?: appContext.getString(R.string.download_complete_body, result.title)
-                    _snackbarEvents.tryEmit(msg)
-                }
-                is DownloadProgressState.Failed -> {
-                    lastFailedMp3 = track to quality
-                    lastFailedMp4 = null
-                    val msg = if (result.errorMessage == YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE) {
-                        result.errorMessage
-                    } else {
-                        "MP3 indirme hatası: ${result.errorMessage}"
+        val mediaLabel = appContext.getString(R.string.smart_mp3_quality_badge, quality.kbps)
+        if (downloadManager.isTrackDownloading(track.videoWatchUrl, mediaLabel)) {
+            _snackbarEvents.tryEmit(appContext.getString(R.string.download_already_in_queue))
+            return
+        }
+
+        val taskId = "mp3_${track.videoWatchUrl.hashCode()}_${quality.kbps}_${UUID.randomUUID().toString().take(8)}"
+        val job = viewModelScope.launch {
+            try {
+                val previewUrl = playerController.getCurrentPreviewStreamUrl(track.videoWatchUrl)
+                val isFast = settingsState.value.fastDownloadEnabled
+                val serverMode = settingsState.value.downloadServerMode
+                val result = downloadManager.downloadAudioAsMp3(
+                    track = track,
+                    quality = quality,
+                    fastDownload = isFast,
+                    reuseStreamUrl = previewUrl,
+                    serverMode = serverMode,
+                    taskId = taskId
+                )
+                when (result) {
+                    is DownloadProgressState.Completed -> {
+                        refreshLibrary()
+                        val msg = result.warningMessage
+                            ?: appContext.getString(R.string.download_complete_body, result.title)
+                        _snackbarEvents.tryEmit(msg)
+                        viewModelScope.launch {
+                            delay(1000L)
+                            downloadManager.removeTask(taskId)
+                        }
                     }
-                    _snackbarEvents.tryEmit(msg)
+                    is DownloadProgressState.Failed -> {
+                        val msg = if (result.errorMessage == YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE) {
+                            result.errorMessage
+                        } else {
+                            "MP3 indirme hatası: ${result.errorMessage}"
+                        }
+                        _snackbarEvents.tryEmit(msg)
+                    }
+                    else -> Unit
                 }
-                else -> Unit
+            } finally {
+                downloadJobs.remove(taskId)
             }
         }
+        downloadJobs[taskId] = job
     }
 
     /**
@@ -773,109 +995,159 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Seçilen çözünürlükteki MP4 videoyu indirmeyi başlatır.
+     * Seçilen çözünürlükteki MP4 videoyu mevcut indirmeleri iptal etmeden kuyruğa ekler.
      */
     fun startMp4Download(track: YouTubeTrackResult, option: VideoResolutionOption) {
         dismissMp4ResolutionSheet()
-        activeDownloadJob?.cancel()
-        activeDownloadJob = viewModelScope.launch {
-            val isFast = settingsState.value.fastDownloadEnabled
-            val serverMode = settingsState.value.downloadServerMode
-            val result = downloadManager.downloadVideoAsMp4(
-                track = track,
-                option = option,
-                fastDownload = isFast,
-                serverMode = serverMode
-            )
-            when (result) {
-                is DownloadProgressState.Completed -> {
-                    lastFailedMp3 = null
-                    lastFailedMp4 = null
-                    refreshLibrary()
-                    _snackbarEvents.tryEmit(
-                        appContext.getString(R.string.download_complete_body, result.title)
-                    )
-                }
-                is DownloadProgressState.Failed -> {
-                    lastFailedMp4 = track to option
-                    lastFailedMp3 = null
-                    _snackbarEvents.tryEmit(result.errorMessage)
-                }
-                else -> Unit
-            }
-        }
-    }
-
-    /**
-     * Başarısız olan son indirmeyi farklı sunucu (Piped/Invidious + yedek istemci zinciri) ile yeniden dener.
-     */
-    fun retryLastFailedDownload() {
-        val mp3Pair = lastFailedMp3
-        val mp4Pair = lastFailedMp4
-        if (mp3Pair == null && mp4Pair == null) {
-            dismissDownloadBanner()
+        if (downloadManager.isTrackDownloading(track.videoWatchUrl, option.resolutionLabel)) {
+            _snackbarEvents.tryEmit(appContext.getString(R.string.download_already_in_queue))
             return
         }
-        activeDownloadJob?.cancel()
-        activeDownloadJob = viewModelScope.launch {
-            if (mp3Pair != null) {
-                val (track, quality) = mp3Pair
-                YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
-                val result = downloadManager.downloadAudioAsMp3(
-                    track = track,
-                    quality = quality,
-                    fastDownload = false,
-                    reuseStreamUrl = null,
-                    serverMode = DownloadServerMode.PROXY_FALLBACK
-                )
-                when (result) {
-                    is DownloadProgressState.Completed -> {
-                        lastFailedMp3 = null
-                        refreshLibrary()
-                        val msg = result.warningMessage
-                            ?: appContext.getString(R.string.download_complete_body, result.title)
-                        _snackbarEvents.tryEmit(msg)
-                    }
-                    is DownloadProgressState.Failed -> {
-                        _snackbarEvents.tryEmit(result.errorMessage)
-                    }
-                    else -> Unit
-                }
-            } else if (mp4Pair != null) {
-                val (track, option) = mp4Pair
-                YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
+
+        val taskId = "mp4_${track.videoWatchUrl.hashCode()}_${option.resolutionLabel}_${UUID.randomUUID().toString().take(8)}"
+        val job = viewModelScope.launch {
+            try {
+                val isFast = settingsState.value.fastDownloadEnabled
+                val serverMode = settingsState.value.downloadServerMode
                 val result = downloadManager.downloadVideoAsMp4(
                     track = track,
                     option = option,
-                    fastDownload = false,
-                    serverMode = DownloadServerMode.PROXY_FALLBACK,
-                    forceProxyResolve = true
+                    fastDownload = isFast,
+                    serverMode = serverMode,
+                    taskId = taskId
                 )
                 when (result) {
                     is DownloadProgressState.Completed -> {
-                        lastFailedMp4 = null
                         refreshLibrary()
                         _snackbarEvents.tryEmit(
                             appContext.getString(R.string.download_complete_body, result.title)
                         )
+                        viewModelScope.launch {
+                            delay(1000L)
+                            downloadManager.removeTask(taskId)
+                        }
                     }
                     is DownloadProgressState.Failed -> {
                         _snackbarEvents.tryEmit(result.errorMessage)
                     }
                     else -> Unit
                 }
+            } finally {
+                downloadJobs.remove(taskId)
             }
+        }
+        downloadJobs[taskId] = job
+    }
+
+    /**
+     * Aktif İndirmeler alt sayfasını açar.
+     */
+    fun openActiveDownloadsSheet() {
+        _sheetsState.value = _sheetsState.value.copy(showActiveDownloadsSheet = true)
+    }
+
+    /**
+     * Aktif İndirmeler alt sayfasını kapatır.
+     */
+    fun dismissActiveDownloadsSheet() {
+        _sheetsState.value = _sheetsState.value.copy(showActiveDownloadsSheet = false)
+    }
+
+    /**
+     * Başarısız olan belirli bir indirme görevini Piped/Invidious yedek sunucularıyla yeniden dener.
+     */
+    fun retryDownloadTask(item: DownloadTaskItem) {
+        downloadManager.removeTask(item.taskId)
+        YouTubeRepository.invalidateCachedStreams(item.track.videoWatchUrl)
+        val taskId = item.taskId
+        val job = viewModelScope.launch {
+            try {
+                if (item.isAudio) {
+                    val quality = item.mp3Quality ?: settingsState.value.defaultMp3Quality
+                    val result = downloadManager.downloadAudioAsMp3(
+                        track = item.track,
+                        quality = quality,
+                        fastDownload = false,
+                        reuseStreamUrl = null,
+                        serverMode = DownloadServerMode.PROXY_FALLBACK,
+                        taskId = taskId
+                    )
+                    when (result) {
+                        is DownloadProgressState.Completed -> {
+                            refreshLibrary()
+                            val msg = result.warningMessage
+                                ?: appContext.getString(R.string.download_complete_body, result.title)
+                            _snackbarEvents.tryEmit(msg)
+                            viewModelScope.launch {
+                                delay(1000L)
+                                downloadManager.removeTask(taskId)
+                            }
+                        }
+                        is DownloadProgressState.Failed -> {
+                            _snackbarEvents.tryEmit(result.errorMessage)
+                        }
+                        else -> Unit
+                    }
+                } else {
+                    val option = item.videoOption ?: return@launch
+                    val result = downloadManager.downloadVideoAsMp4(
+                        track = item.track,
+                        option = option,
+                        fastDownload = false,
+                        serverMode = DownloadServerMode.PROXY_FALLBACK,
+                        forceProxyResolve = true,
+                        taskId = taskId
+                    )
+                    when (result) {
+                        is DownloadProgressState.Completed -> {
+                            refreshLibrary()
+                            _snackbarEvents.tryEmit(
+                                appContext.getString(R.string.download_complete_body, result.title)
+                            )
+                            viewModelScope.launch {
+                                delay(1000L)
+                                downloadManager.removeTask(taskId)
+                            }
+                        }
+                        is DownloadProgressState.Failed -> {
+                            _snackbarEvents.tryEmit(result.errorMessage)
+                        }
+                        else -> Unit
+                    }
+                }
+            } finally {
+                downloadJobs.remove(taskId)
+            }
+        }
+        downloadJobs[taskId] = job
+    }
+
+    /**
+     * Belirli bir aktif indirmeyi hemen iptal eder, kısmi dosyaları temizler ve 1 sn bildirim gösterir.
+     */
+    fun cancelDownloadTask(taskId: String) {
+        downloadManager.cancelDownload(taskId)
+        downloadJobs.remove(taskId)?.cancel()
+        _snackbarEvents.tryEmit(appContext.getString(R.string.download_cancelled_toast))
+    }
+
+    /**
+     * Tamamlanmış veya başarısız tek bir indirme satırını listeden kaldırır.
+     */
+    fun dismissDownloadTask(taskId: String) {
+        downloadManager.removeTask(taskId)
+        if (downloadManager.activeDownloads.value.isEmpty()) {
+            dismissActiveDownloadsSheet()
         }
     }
 
     /**
-     * Devam eden indirme veya dönüştürme işlemini hemen iptal eder, kısmi dosyaları temizler ve bilgi verir.
+     * Devam eden tüm indirmeleri iptal eder.
      */
     fun cancelActiveDownload() {
-        autoDismissCompletedJob?.cancel()
         downloadManager.cancelActiveDownload()
-        activeDownloadJob?.cancel()
-        activeDownloadJob = null
+        downloadJobs.values.forEach { it.cancel() }
+        downloadJobs.clear()
         _snackbarEvents.tryEmit(appContext.getString(R.string.download_cancelled_toast))
     }
 
@@ -883,9 +1155,6 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
      * İndirme durum bandını sıfırlar.
      */
     fun dismissDownloadBanner() {
-        autoDismissCompletedJob?.cancel()
-        lastFailedMp3 = null
-        lastFailedMp4 = null
         downloadManager.resetDownloadState()
     }
 
@@ -1363,6 +1632,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun updateLanguage(languageCode: String) {
         viewModelScope.launch {
             settingsPrefs.setLanguage(languageCode)
+            loadHomeFeed(forceRefresh = true, silent = true)
         }
     }
 

@@ -11,7 +11,8 @@ import android.content.Intent
 class DownloadCancelReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action == MediaDownloadManager.ACTION_CANCEL_DOWNLOAD) {
-            MediaDownloadManager.requestGlobalCancel(context)
+            val taskId = intent.getStringExtra(MediaDownloadManager.EXTRA_TASK_ID)
+            MediaDownloadManager.requestGlobalCancel(context, taskId)
         }
     }
 }

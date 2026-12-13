@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -95,9 +97,11 @@ fun NowPlayingScreen(
     sleepTimerState: SleepTimerUiState = SleepTimerUiState(),
     onOpenSleepTimer: () -> Unit = {}
 ) {
-    BackHandler(enabled = showBackButton, onBack = onBack)
+    BackHandler(enabled = true, onBack = onBack)
 
     val track = state.activeTrack
+    val canMinimize = showBackButton || track != null
+    var cumulativeDragY by remember { mutableFloatStateOf(0f) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -111,6 +115,19 @@ fun NowPlayingScreen(
                     )
                 )
             )
+            .pointerInput(track?.key) {
+                detectVerticalDragGestures(
+                    onDragStart = { cumulativeDragY = 0f },
+                    onVerticalDrag = { _, dragAmount -> cumulativeDragY += dragAmount },
+                    onDragEnd = {
+                        if (cumulativeDragY > 72f) {
+                            onBack()
+                        }
+                        cumulativeDragY = 0f
+                    },
+                    onDragCancel = { cumulativeDragY = 0f }
+                )
+            }
             .testTag("now_playing_screen")
     ) {
         val isWide = maxWidth >= 600.dp
@@ -121,12 +138,12 @@ fun NowPlayingScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Üst araç çubuğu: (isteğe bağlı küçült/geri), başlık, ekolayzır, favori ve çalma listesine ekle
+            // Üst araç çubuğu: küçült/geri, başlık, ekolayzır, favori ve çalma listesine ekle
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                if (showBackButton) {
+                if (canMinimize) {
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier
@@ -142,10 +159,10 @@ fun NowPlayingScreen(
                 }
 
                 Column(
-                    horizontalAlignment = if (showBackButton) Alignment.CenterHorizontally else Alignment.Start,
+                    horizontalAlignment = if (canMinimize) Alignment.CenterHorizontally else Alignment.Start,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = if (showBackButton) 0.dp else 4.dp)
+                        .padding(start = if (canMinimize) 0.dp else 4.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.now_playing_title),

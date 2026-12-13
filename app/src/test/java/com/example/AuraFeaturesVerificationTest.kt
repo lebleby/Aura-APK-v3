@@ -2,13 +2,19 @@ package com.example
 
 import com.example.data.DirectAudioStream
 import com.example.data.DownloadProgressState
+import com.example.data.DownloadTaskItem
+import com.example.data.HomeFeedResult
 import com.example.data.LastPlayedTrackState
+import com.example.data.Mp3Quality
 import com.example.data.VideoResolutionOption
+import com.example.data.YouTubeTrackResult
 import com.example.player.AuraSleepTimerFormatter
 import com.example.player.AuraVolumeNormalizer
 import com.example.player.NowPlayingState
 import com.example.player.SleepTimerUiState
 import com.example.settings.AuraSettingsState
+import com.example.ui.ActionSheetsUiState
+import com.example.ui.HomeFeedUiState
 import com.example.ui.SearchUiState
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -133,5 +139,171 @@ class AuraFeaturesVerificationTest {
         assertTrue(empty.suggestions.isEmpty())
         assertFalse(empty.hasSearched)
         assertNull(empty.nextPage)
+    }
+
+    @Test
+    fun multiDownloadTaskItemAndSheetsStateSupportConcurrentDownloads() {
+        val track = YouTubeTrackResult(
+            id = "1",
+            title = "Song One",
+            channelName = "Artist",
+            durationSeconds = 210L,
+            thumbnailUrl = "https://example.com/1.jpg",
+            videoWatchUrl = "https://www.youtube.com/watch?v=1"
+        )
+        val task = DownloadTaskItem(
+            taskId = "task_1",
+            track = track,
+            mediaLabel = "192 kbps MP3",
+            state = DownloadProgressState.Downloading(title = "Song One", progressPercent = 55),
+            isAudio = true,
+            mp3Quality = Mp3Quality.Q192
+        )
+        assertEquals("task_1", task.taskId)
+        assertEquals("192 kbps MP3", task.mediaLabel)
+        assertTrue(task.isAudio)
+
+        val sheets = ActionSheetsUiState()
+        assertFalse(sheets.showActiveDownloadsSheet)
+        assertTrue(sheets.copy(showActiveDownloadsSheet = true).showActiveDownloadsSheet)
+    }
+
+    @Test
+    fun homeFeedModelsHoldAllThreeYouTubeMusicStyleSections() {
+        val track = YouTubeTrackResult(
+            id = "abc",
+            title = "Quick Pick",
+            channelName = "Channel",
+            durationSeconds = 180L,
+            thumbnailUrl = "https://example.com/thumb.jpg",
+            videoWatchUrl = "https://www.youtube.com/watch?v=abc"
+        )
+        val result = HomeFeedResult(
+            quickPicks = listOf(track),
+            forYou = listOf(track),
+            newReleases = listOf(track)
+        )
+        assertEquals(1, result.quickPicks.size)
+        assertEquals(1, result.forYou.size)
+        assertEquals(1, result.newReleases.size)
+
+        val uiState = HomeFeedUiState(
+            quickPicks = result.quickPicks,
+            forYou = result.forYou,
+            newReleases = result.newReleases,
+            isLoading = false
+        )
+        assertFalse(uiState.isLoading)
+        assertNull(uiState.errorMessage)
+        assertEquals("Quick Pick", uiState.quickPicks.first().title)
+    }
+
+    @Test
+    fun homeFeedRegionResolutionMapsDeviceCountryAndAppLanguage() {
+        val repo = com.example.data.YouTubeRepository()
+        assertEquals("TR" to "tr", repo.resolveRegionAndLanguage("tr", "TR"))
+        assertEquals("TR" to "tr", repo.resolveRegionAndLanguage("tr", "US"))
+        assertEquals("DE" to "tr", repo.resolveRegionAndLanguage("tr", "DE"))
+        assertEquals("SA" to "ar", repo.resolveRegionAndLanguage("ar", ""))
+        assertEquals("ES" to "es", repo.resolveRegionAndLanguage("es", ""))
+        assertEquals("RU" to "ru", repo.resolveRegionAndLanguage("ru", "US"))
+        assertEquals("US" to "en", repo.resolveRegionAndLanguage("en", "US"))
+    }
+
+    @Test
+    fun homeFeedMusicFilterKeepsMusicAndRejectsMoviesTrailersAndTvShows() {
+        val repo = com.example.data.YouTubeRepository()
+        assertTrue(
+            repo.isLikelyMusicTrack(
+                title = "Tarkan - Şımarık (Official Video)",
+                channelName = "TarkanVEVO",
+                durationSeconds = 215L
+            )
+        )
+        assertTrue(
+            repo.isLikelyMusicTrack(
+                title = "Midnight Echoes (Acoustic Live Cover)",
+                channelName = "Aura Sessions",
+                durationSeconds = 240L
+            )
+        )
+        assertTrue(
+            repo.isLikelyMusicTrack(
+                title = "New Instrumental Track",
+                channelName = "Indie Artist",
+                durationSeconds = 190L,
+                descriptionOrCategory = "Music"
+            )
+        )
+        assertFalse(
+            repo.isLikelyMusicTrack(
+                title = "Dune: Part Two | Official Trailer",
+                channelName = "Warner Bros. Pictures",
+                durationSeconds = 185L
+            )
+        )
+        assertFalse(
+            repo.isLikelyMusicTrack(
+                title = "Yeni Dizi 15. Bölüm Fragmanı",
+                channelName = "TV Kanal",
+                durationSeconds = 95L
+            )
+        )
+        assertFalse(
+            repo.isLikelyMusicTrack(
+                title = "Best Comedy Sketch Compilation",
+                channelName = "Comedy Hub",
+                durationSeconds = 320L
+            )
+        )
+        assertFalse(
+            repo.isLikelyMusicTrack(
+                title = "Full Action Movie HD",
+                channelName = "Cinema Club",
+                durationSeconds = 5400L
+            )
+        )
+    }
+
+    @Test
+    fun ipCountryResolutionOverridesLocaleAndFallsBackToGlobal() {
+        val repo = com.example.data.YouTubeRepository()
+        assertEquals("DE" to "en", repo.resolveRegionAndLanguage("en", "US", ipCountryOverride = "DE"))
+        assertEquals("TR" to "en", repo.resolveRegionAndLanguage("en", "", ipCountryOverride = "TR"))
+        assertEquals("US" to "en", repo.resolveRegionAndLanguage("en", "", ipCountryOverride = null))
+        assertEquals("DE" to "de", repo.resolveRegionAndLanguage("de", "", ipCountryOverride = null))
+    }
+
+    @Test
+    fun genreBasedForYouDetectsSameGenreAndExcludesSearchedArtist() {
+        val repo = com.example.data.YouTubeRepository()
+        val tarkanPlan = repo.detectGenreAndSimilarArtists("Tarkan")
+        assertEquals("turkish_pop", tarkanPlan?.genreId)
+        assertEquals("Tarkan", tarkanPlan?.matchedArtist)
+        assertTrue(tarkanPlan?.similarArtists?.contains("Sezen Aksu") == true)
+        assertTrue(tarkanPlan?.similarArtists?.contains("Ajda Pekkan") == true)
+        assertFalse(tarkanPlan?.similarArtists?.contains("Tarkan") == true)
+
+        val dumanPlan = repo.detectGenreAndSimilarArtists("duman yürekten")
+        assertEquals("turkish_rock", dumanPlan?.genreId)
+        assertTrue(dumanPlan?.similarArtists?.contains("Mor ve Ötesi") == true)
+        assertFalse(dumanPlan?.similarArtists?.contains("Duman") == true)
+
+        val unknownPlan = repo.detectGenreAndSimilarArtists("completely unknown local sound 999")
+        assertNull(unknownPlan)
+    }
+
+    @Test
+    fun homeFeedInfiniteScrollStateAndSectionTypesTrackPaginationFlags() {
+        val state = HomeFeedUiState(
+            isLoadingQuickPicksMore = true,
+            canLoadMoreQuickPicks = true,
+            canLoadMoreForYou = false
+        )
+        assertTrue(state.isLoadingQuickPicksMore)
+        assertFalse(state.isLoadingForYouMore)
+        assertTrue(state.canLoadMoreQuickPicks)
+        assertFalse(state.canLoadMoreForYou)
+        assertEquals(3, com.example.data.HomeFeedSectionType.entries.size)
     }
 }

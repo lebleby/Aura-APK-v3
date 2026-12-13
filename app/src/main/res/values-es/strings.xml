@@ -204,4 +204,19 @@
     <string name="download_converting_progress">Convirtiendo a MP3... %1$d%%</string>
     <string name="download_converting_slow_hint">La conversión puede tardar un poco más, por favor espera...</string>
     <string name="last_played_track_not_found">No se encontró la última pista reproducida</string>
+    <string name="nav_home">Inicio</string>
+    <string name="home_section_quick_picks">Selección rápida</string>
+    <string name="home_section_for_you">Para ti</string>
+    <string name="home_section_new_releases">Novedades</string>
+    <string name="home_loading">Cargando recomendaciones...</string>
+    <string name="home_empty_error">No se pudieron cargar las recomendaciones.</string>
+    <string name="home_retry">Reintentar</string>
+    <string name="home_refresh">Actualizar</string>
+    <string name="downloads_in_progress_banner">%1$d descargas en curso...</string>
+    <string name="downloads_in_progress_single">1 descarga en curso...</string>
+    <string name="downloads_tap_to_view">Toca para ver</string>
+    <string name="active_downloads_sheet_title">Descargas activas</string>
+    <string name="downloads_queued_waiting">En cola...</string>
+    <string name="downloads_empty">No hay descargas activas</string>
+    <string name="download_already_in_queue">Ya está en la cola de descargas.</string>
 </resources>

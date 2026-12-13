@@ -38,12 +38,15 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TimerOff
@@ -80,16 +83,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -105,6 +114,7 @@ import com.example.data.AuraPlaylist
 import com.example.data.AuraThemeType
 import com.example.data.AuraTrackRef
 import com.example.data.DownloadProgressState
+import com.example.data.DownloadTaskItem
 import com.example.data.DownloadedMediaItem
 import com.example.data.LibrarySortOption
 import com.example.data.MediaType
@@ -236,9 +246,8 @@ private fun extractDominantColorFromBitmap(bitmap: Bitmap): Color? {
 }
 
 /**
- * Tüm alt ekranların üzerinde yüzen, albüm kapağının baskın rengini alan okunabilirlik korumalı
- * buzlu cam (Glassmorphism) Mini Oynatıcı çubuğu.
- * Bulanıklık yalnızca kartın kendi sınırları içinde uygulanır, alt gezinme çubuğuna taşmaz.
+ * Tüm alt ekranların üzerinde siyah kutu veya kenarlık olmadan yüzen tam şeffaf Mini Oynatıcı çubuğu.
+ * Arka plan rengi, karanlık örtü veya gölge uygulanmaz; metin ve ikonlar doğrudan içeriğin üzerinde yüzer.
  */
 @Composable
 fun FloatingMiniPlayerBar(
@@ -247,7 +256,9 @@ fun FloatingMiniPlayerBar(
     onNext: () -> Unit,
     onOpenNowPlaying: () -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backdropLayer: GraphicsLayer? = null,
+    backdropRootOrigin: Offset = Offset.Zero
 ) {
     val track = state.activeTrack ?: return
     val duration = state.durationMs.coerceAtLeast(0L)
@@ -296,22 +307,24 @@ fun FloatingMiniPlayerBar(
     )
 
     val isLightTheme = LocalAuraThemeExtras.current.themeType == AuraThemeType.LIGHT
-    val cardShape = RoundedCornerShape(20.dp)
     val supportsHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    // Tam şeffaf yüzen görünüm: metin ve ikonlar için yalnızca yumuşak gölge koruması
+    // Kutu veya kenarlık olmadan okunabilirlik için yalnızca ince metin gölgesi
     val textShadow = if (isLightTheme) {
-        Shadow(color = Color.White.copy(alpha = 0.65f), offset = Offset(0f, 1f), blurRadius = 3f)
+        Shadow(color = Color.White.copy(alpha = 0.85f), offset = Offset(0f, 1f), blurRadius = 6f)
     } else {
-        Shadow(color = Color.Black.copy(alpha = 0.60f), offset = Offset(0f, 1.5f), blurRadius = 4f)
+        Shadow(color = Color.Black.copy(alpha = 0.78f), offset = Offset(0f, 1.5f), blurRadius = 8f)
     }
 
     var cumulativeDragY by remember { mutableFloatStateOf(0f) }
+    var miniPlayerRootOrigin by remember { mutableStateOf(Offset.Zero) }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .onGloballyPositioned { coords ->
+                miniPlayerRootOrigin = coords.positionInRoot()
+            }
             .pointerInput(track.key) {
                 detectVerticalDragGestures(
                     onDragStart = { cumulativeDragY = 0f },
@@ -325,53 +338,38 @@ fun FloatingMiniPlayerBar(
                     onDragCancel = { cumulativeDragY = 0f }
                 )
             }
-            .clip(cardShape)
             .clickable(onClick = onOpenNowPlaying)
             .testTag("floating_mini_player"),
-        shape = cardShape,
+        shape = RoundedCornerShape(0.dp),
         color = Color.Transparent,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         border = null
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            // 1) Alt katman: Kenarlıksız ve siyah örtüsüz, yalnızca yumuşak beyaz şeffaf + bulanık arka plan katmanı
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(cardShape)
-                    .then(
-                        if (supportsHardwareBlur) {
-                            Modifier.blur(
-                                radius = 12.dp,
-                                edgeTreatment = BlurredEdgeTreatment(cardShape)
+            // Doğrudan arkadaki içeriğe uygulanan sıfır renkli, kenarlıksız bulanık cam katmanı
+            if (supportsHardwareBlur && backdropLayer != null) {
+                val offsetInBackdrop = miniPlayerRootOrigin - backdropRootOrigin
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer {
+                            clip = true
+                            renderEffect = BlurEffect(
+                                radiusX = 18.dp.toPx(),
+                                radiusY = 18.dp.toPx(),
+                                edgeTreatment = TileMode.Clamp
                             )
-                        } else {
-                            Modifier
                         }
-                    )
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.10f),
-                                animatedDominantColor.copy(alpha = 0.14f),
-                                Color.White.copy(alpha = 0.08f)
-                            )
-                        )
-                    )
-            ) {
-                if (!track.thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = track.thumbnailUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alpha = if (supportsHardwareBlur) 0.24f else 0.14f,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                        .drawBehind {
+                            translate(left = -offsetInBackdrop.x, top = -offsetInBackdrop.y) {
+                                drawLayer(backdropLayer)
+                            }
+                        }
+                )
             }
 
-            // 3) Ön plan içeriği (net metin, yüksek kontrast ikonlar ve ince ilerleme çubuğu)
+            // Ön plan içeriği (hiçbir kutu/arka plan rengi olmadan doğrudan yüzen kapak, metin ve denetimler)
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (state.isBuffering && duration <= 0L) {
                     LinearProgressIndicator(
@@ -380,7 +378,7 @@ fun FloatingMiniPlayerBar(
                             .height(2.dp)
                             .testTag("mini_player_progress"),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        trackColor = Color.Transparent
                     )
                 } else {
                     LinearProgressIndicator(
@@ -390,7 +388,7 @@ fun FloatingMiniPlayerBar(
                             .height(2.dp)
                             .testTag("mini_player_progress"),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        trackColor = Color.Transparent
                     )
                 }
 
@@ -398,7 +396,7 @@ fun FloatingMiniPlayerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
                     // Küçük kare albüm kapağı (~48dp, yuvarlatılmış köşeler)
                     Box(
@@ -433,7 +431,7 @@ fun FloatingMiniPlayerBar(
 
                     Spacer(Modifier.width(12.dp))
 
-                    // Şarkı adı + kanal adı (yüksek kontrast ve ince gölge ile korunmuş)
+                    // Şarkı adı + kanal adı (yüzen net metin)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = track.title,
@@ -464,14 +462,14 @@ fun FloatingMiniPlayerBar(
                             Text(
                                 text = track.channelName,
                                 style = MaterialTheme.typography.bodySmall.copy(shadow = textShadow),
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    // Sağ tarafta yüksek kontrastlı Oynat/Duraklat, Sonraki ve Kapat ikonları
+                    // Sağ tarafta yüzen Oynat/Duraklat, Sonraki ve Kapat ikonları
                     IconButton(
                         onClick = onTogglePlayPause,
                         modifier = Modifier
@@ -522,7 +520,7 @@ fun FloatingMiniPlayerBar(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = stringResource(R.string.mini_player_close),
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -1052,6 +1050,366 @@ fun DownloadProgressBanner(
                     }
                     DownloadProgressState.Idle -> Unit
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Aynı anda çalışan indirmeleri üst üste yığmadan tek bir kompakt satırda özetleyen banner.
+ * Tıklandığında tüm aktif indirmelerin ayrıntılarını ve iptal düğmelerini gösteren BottomSheet açar.
+ */
+@Composable
+fun CompactMultiDownloadBanner(
+    tasks: List<DownloadTaskItem>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = tasks.isNotEmpty(),
+        enter = fadeIn() + slideInVertically(),
+        exit = fadeOut() + slideOutVertically(),
+        modifier = modifier
+    ) {
+        val activeTasks = tasks.filter {
+            it.state is DownloadProgressState.Preparing ||
+                it.state is DownloadProgressState.Downloading ||
+                it.state is DownloadProgressState.Converting
+        }
+        val activeCount = activeTasks.size
+        val hasOnlyFailures = activeCount == 0 && tasks.any { it.state is DownloadProgressState.Failed }
+
+        val headline = when {
+            activeCount == 1 -> stringResource(R.string.downloads_in_progress_single)
+            activeCount > 1 -> stringResource(R.string.downloads_in_progress_banner, activeCount)
+            hasOnlyFailures -> tasks.firstOrNull { it.state is DownloadProgressState.Failed }?.track?.title
+                ?: stringResource(R.string.active_downloads_sheet_title)
+            else -> stringResource(R.string.download_complete_title)
+        }
+
+        Card(
+            onClick = onClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .testTag("compact_multi_download_banner"),
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
+            border = BorderStroke(
+                1.dp,
+                if (hasOnlyFailures) MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            )
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                when {
+                    activeCount > 0 -> CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.5.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    hasOnlyFailures -> Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Spacer(Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.downloads_tap_to_view),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(Modifier.width(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = tasks.size.toString(),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Devam eden (en fazla 3 eşzamanlı) ve bekleyen indirmeleri listeleyen ModalBottomSheet.
+ * Her indirme için ilerleme çubuğu, dönüştürme yüzdesi ve ayrı İptal ("X") düğmesi sunar.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ActiveDownloadsBottomSheet(
+    tasks: List<DownloadTaskItem>,
+    onDismiss: () -> Unit,
+    onCancelTask: (String) -> Unit,
+    onRetryTask: (DownloadTaskItem) -> Unit,
+    onDismissTask: (String) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .testTag("active_downloads_sheet")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.active_downloads_sheet_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+
+            if (tasks.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.downloads_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 24.dp)
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    items(
+                        items = tasks,
+                        key = { it.taskId }
+                    ) { item ->
+                        ActiveDownloadTaskCard(
+                            item = item,
+                            onCancel = { onCancelTask(item.taskId) },
+                            onRetry = { onRetryTask(item) },
+                            onDismiss = { onDismissTask(item.taskId) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Aktif İndirmeler alt sayfasındaki tekil indirme satırı kartı.
+ */
+@Composable
+private fun ActiveDownloadTaskCard(
+    item: DownloadTaskItem,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val state = item.state
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("active_download_row_${item.taskId}")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.track.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item.mediaLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                when (state) {
+                    is DownloadProgressState.Completed,
+                    is DownloadProgressState.Failed -> {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("dismiss_download_task_${item.taskId}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.track_info_close)
+                            )
+                        }
+                    }
+                    is DownloadProgressState.Idle -> Unit
+                    else -> {
+                        IconButton(
+                            onClick = onCancel,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("cancel_download_task_${item.taskId}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.cancel),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            when (state) {
+                is DownloadProgressState.Preparing -> {
+                    Text(
+                        text = state.serverStatusText ?: stringResource(R.string.download_starting),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                is DownloadProgressState.Downloading -> {
+                    val progressMsg = if (!state.speedText.isNullOrBlank()) {
+                        stringResource(R.string.download_progress_with_speed, state.progressPercent, state.speedText)
+                    } else {
+                        stringResource(R.string.download_progress, state.progressPercent)
+                    }
+                    Text(
+                        text = progressMsg,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { state.progressPercent.coerceIn(0, 100) / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                is DownloadProgressState.Converting -> {
+                    Text(
+                        text = stringResource(R.string.download_converting_progress, state.progressPercent),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { state.progressPercent.coerceIn(0, 100) / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (state.showSlowHint) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.download_converting_slow_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                is DownloadProgressState.Completed -> {
+                    Text(
+                        text = state.warningMessage ?: stringResource(R.string.download_complete_title),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.warningMessage != null) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.secondary
+                    )
+                }
+                is DownloadProgressState.Failed -> {
+                    Text(
+                        text = state.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    val isFolderPermissionError = state.errorMessage.contains("klasörü", ignoreCase = true)
+                    if (!isFolderPermissionError) {
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = onRetry,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.download_try_another_server))
+                        }
+                    }
+                }
+                DownloadProgressState.Idle -> Unit
             }
         }
     }

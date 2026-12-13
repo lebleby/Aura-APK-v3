@@ -219,4 +219,22 @@
     <string name="download_converting_progress">Converting to MP3... %1$d%%</string>
     <string name="download_converting_slow_hint">Conversion may take a bit longer, please wait...</string>
     <string name="last_played_track_not_found">Last played track not found</string>
+    <string name="nav_home">Home</string>
+    <string name="home_section_quick_picks">Quick Picks</string>
+    <string name="home_section_for_you">For You</string>
+    <string name="home_section_new_releases">New Releases</string>
+    <string name="home_loading">Loading recommendations...</string>
+    <string name="home_empty_error">Could not load recommendations right now.</string>
+    <string name="home_retry">Try Again</string>
+    <string name="home_refresh">Refresh</string>
+    <string name="downloads_in_progress_banner">%1$d downloads in progress...</string>
+    <string name="downloads_in_progress_single">1 download in progress...</string>
+    <string name="downloads_tap_to_view">Tap to view</string>
+    <string name="active_downloads_sheet_title">Active Downloads</string>
+    <string name="downloads_queued_waiting">Queued...</string>
+    <string name="downloads_empty">No active downloads</string>
+    <string name="download_already_in_queue">Already in download queue.</string>
+    <string name="settings_discovery_mode">Discovery Mode</string>
+    <string name="settings_discovery_mode_desc">When ON, \'For You\' includes tracks from new or unlistened artists in the same genre</string>
+    <string name="home_section_similar_artists">Similar Artists</string>
 </resources>

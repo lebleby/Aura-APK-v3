@@ -32,16 +32,20 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * MP3 ve MP4 indirmelerini, LAME dönüşümünü, RMS kontrolünü ve bildirimleri yöneten sınıf.
+ * MP3 ve MP4 indirmelerini (aynı anda en fazla 3 eşzamanlı görev), LAME dönüşümünü,
+ * RMS kontrolünü ve görev bazlı bildirimleri yöneten sınıf.
  */
 class MediaDownloadManager(
     private val context: Context,
@@ -52,41 +56,118 @@ class MediaDownloadManager(
         private const val TAG = "MediaDownloadManager"
         private const val CHANNEL_PROGRESS_ID = "aura_downloads_progress"
         private const val CHANNEL_COMPLETE_ID = "aura_downloads_complete"
-        private const val NOTIFICATION_ID = 1001
+        private const val NOTIFICATION_ID_BASE = 1001
+        private const val MAX_CONCURRENT_DOWNLOADS = 3
         private const val SILENT_RMS_THRESHOLD = 0.0005
         private const val CONVERSION_SLOW_HINT_DELAY_MS = 5000L
         const val ACTION_CANCEL_DOWNLOAD = "com.example.data.ACTION_CANCEL_DOWNLOAD"
+        const val EXTRA_TASK_ID = "extra_task_id"
 
         @Volatile
         private var activeInstance: MediaDownloadManager? = null
 
-        private val _globalCancelledEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
-        val globalCancelledEvents: SharedFlow<Unit> = _globalCancelledEvents.asSharedFlow()
+        private val _globalCancelledEvents = MutableSharedFlow<String?>(extraBufferCapacity = 8)
+        val globalCancelledEvents: SharedFlow<String?> = _globalCancelledEvents.asSharedFlow()
 
         /**
-         * Bildirimdeki İptal düğmesine basıldığında aktif indirmeyi durdurur ve ViewModel'e haber verir.
+         * Bildirimdeki İptal düğmesine basıldığında ilgili görevi (veya tümünü) durdurur ve ViewModel'e haber verir.
          */
-        fun requestGlobalCancel(context: Context) {
-            activeInstance?.cancelActiveDownload()
-            runCatching {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.cancel(NOTIFICATION_ID)
+        fun requestGlobalCancel(context: Context, taskId: String? = null) {
+            val instance = activeInstance
+            if (taskId != null && instance != null) {
+                instance.cancelDownload(taskId)
+            } else {
+                instance?.cancelActiveDownload()
+                runCatching {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.cancel(NOTIFICATION_ID_BASE)
+                }
             }
-            _globalCancelledEvents.tryEmit(Unit)
+            _globalCancelledEvents.tryEmit(taskId)
+        }
+    }
+
+    private class TaskExecutionContext(
+        val taskId: String,
+        val notificationId: Int,
+        val cancelRequested: AtomicBoolean = AtomicBoolean(false),
+        val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+    ) {
+        fun checkCancelled() {
+            if (cancelRequested.get()) {
+                throw CancellationException("Download cancelled by user")
+            }
         }
     }
 
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
+    private val taskContexts = ConcurrentHashMap<String, TaskExecutionContext>()
+    private val tasksLock = Any()
+
+    private val _activeDownloads = MutableStateFlow<List<DownloadTaskItem>>(emptyList())
+    val activeDownloads: StateFlow<List<DownloadTaskItem>> = _activeDownloads.asStateFlow()
 
     private val _downloadState = MutableStateFlow<DownloadProgressState>(DownloadProgressState.Idle)
     val downloadState: StateFlow<DownloadProgressState> = _downloadState.asStateFlow()
 
-    private val cancelRequested = AtomicBoolean(false)
-    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
-
     init {
         activeInstance = this
         createNotificationChannels()
+    }
+
+    /**
+     * Belirtilen video ve biçim etiketi halihazırda aktif indirme/dönüştürme aşamasındaysa true döner.
+     */
+    fun isTrackDownloading(videoWatchUrl: String, mediaLabel: String): Boolean {
+        return _activeDownloads.value.any { item ->
+            item.track.videoWatchUrl == videoWatchUrl &&
+                item.mediaLabel == mediaLabel &&
+                (item.state is DownloadProgressState.Preparing ||
+                    item.state is DownloadProgressState.Downloading ||
+                    item.state is DownloadProgressState.Converting)
+        }
+    }
+
+    private fun notificationIdForTask(taskId: String): Int {
+        return NOTIFICATION_ID_BASE + ((taskId.hashCode() and 0x7FFF) % 5000) + 1
+    }
+
+    private fun upsertTask(task: DownloadTaskItem) {
+        synchronized(tasksLock) {
+            val current = _activeDownloads.value.toMutableList()
+            val idx = current.indexOfFirst { it.taskId == task.taskId }
+            if (idx >= 0) {
+                current[idx] = task
+            } else {
+                current.add(task)
+            }
+            _activeDownloads.value = current
+            _downloadState.value = task.state
+        }
+    }
+
+    private fun updateTaskState(taskId: String, state: DownloadProgressState) {
+        synchronized(tasksLock) {
+            val current = _activeDownloads.value.toMutableList()
+            val idx = current.indexOfFirst { it.taskId == taskId }
+            if (idx >= 0) {
+                current[idx] = current[idx].copy(state = state)
+                _activeDownloads.value = current
+            }
+            _downloadState.value = state
+        }
+    }
+
+    fun removeTask(taskId: String) {
+        synchronized(tasksLock) {
+            val updated = _activeDownloads.value.filterNot { it.taskId == taskId }
+            _activeDownloads.value = updated
+            _downloadState.value = updated.lastOrNull()?.state ?: DownloadProgressState.Idle
+        }
+        taskContexts.remove(taskId)?.let { ctx ->
+            cancelNotification(ctx.notificationId)
+        }
     }
 
     /**
@@ -124,34 +205,49 @@ class MediaDownloadManager(
 
     /**
      * Seçilen kalitede MP3 indirir, LAME ile dönüştürür, RMS denetler ve Music/Aura klasörüne kaydeder.
+     * Aynı anda en fazla 3 indirme eşzamanlı çalışır; fazlası sırada bekler.
      */
     suspend fun downloadAudioAsMp3(
         track: YouTubeTrackResult,
         quality: Mp3Quality,
         fastDownload: Boolean = true,
         reuseStreamUrl: String? = null,
-        serverMode: DownloadServerMode = DownloadServerMode.AUTO
+        serverMode: DownloadServerMode = DownloadServerMode.AUTO,
+        taskId: String = "mp3_${track.videoWatchUrl.hashCode()}_${quality.kbps}_${UUID.randomUUID().toString().take(8)}"
     ): DownloadProgressState = withContext(Dispatchers.IO) {
         activeInstance = this@MediaDownloadManager
-        cancelRequested.set(false)
+        val ctx = TaskExecutionContext(
+            taskId = taskId,
+            notificationId = notificationIdForTask(taskId)
+        )
+        taskContexts[taskId] = ctx
+
         val safeTitle = sanitizeFileName(track.title)
         val initialQualityNote = context.getString(R.string.smart_mp3_quality_badge, quality.kbps)
         val pipedStatusText = context.getString(R.string.download_piped_fallback_status)
+        val queuedText = context.getString(R.string.downloads_queued_waiting)
         var activeServerStatus: String? = if (serverMode == DownloadServerMode.PROXY_FALLBACK) {
             pipedStatusText
+        } else if (downloadSemaphore.availablePermits == 0) {
+            queuedText
         } else {
             null
         }
-        _downloadState.value = DownloadProgressState.Preparing(
+
+        val initialState = DownloadProgressState.Preparing(
             title = track.title,
             qualityNote = initialQualityNote,
             serverStatusText = activeServerStatus
         )
-        showProgressNotification(
-            title = track.title,
-            progress = 0,
-            indeterminate = true,
-            statusText = activeServerStatus ?: context.getString(R.string.download_starting)
+        upsertTask(
+            DownloadTaskItem(
+                taskId = taskId,
+                track = track,
+                mediaLabel = initialQualityNote,
+                state = initialState,
+                isAudio = true,
+                mp3Quality = quality
+            )
         )
 
         val tempDir = File(context.cacheDir, "aura_dl_tmp").apply { mkdirs() }
@@ -159,275 +255,313 @@ class MediaDownloadManager(
         var tempMp3File: File? = null
 
         try {
-            val notifyPipedFallback: (String) -> Unit = {
-                activeServerStatus = pipedStatusText
-                _downloadState.value = DownloadProgressState.Preparing(
-                    title = track.title,
-                    qualityNote = initialQualityNote,
-                    serverStatusText = pipedStatusText
+            downloadSemaphore.withPermit {
+                ctx.checkCancelled()
+                activeServerStatus = if (serverMode == DownloadServerMode.PROXY_FALLBACK) pipedStatusText else null
+                updateTaskState(
+                    taskId,
+                    DownloadProgressState.Preparing(
+                        title = track.title,
+                        qualityNote = initialQualityNote,
+                        serverStatusText = activeServerStatus
+                    )
                 )
                 showProgressNotification(
+                    ctx = ctx,
                     title = track.title,
                     progress = 0,
                     indeterminate = true,
-                    statusText = pipedStatusText
+                    statusText = activeServerStatus ?: context.getString(R.string.download_starting)
                 )
-            }
 
-            var directStream = if (serverMode != DownloadServerMode.PROXY_FALLBACK && !reuseStreamUrl.isNullOrBlank()) {
-                Log.i(TAG, "Önizleme ses akışı indirme için yeniden kullanılıyor: ${reuseStreamUrl.take(100)}")
-                val stream = DirectAudioStream(
-                    url = reuseStreamUrl,
-                    averageBitrateKbps = quality.kbps,
-                    fileExtension = "m4a",
-                    mimeType = "audio/mp4"
-                )
-                YouTubeRepository.cacheAudioStream(track.videoWatchUrl, stream)
-                stream
-            } else {
-                youTubeRepository.extractDirectAudioStream(
-                    videoWatchUrl = track.videoWatchUrl,
-                    targetBitrateKbps = quality.kbps,
-                    fastMode = fastDownload,
-                    serverMode = serverMode,
-                    onProxyFallback = notifyPipedFallback
-                )
-            }
-            if (directStream.isProxyStream) {
-                activeServerStatus = pipedStatusText
-            }
-
-            // Akışın kaynak bit hızı hedef MP3 kalitesinden belirgin şekilde düşükse mevcut en yüksek uyumlu kaliteyi seç
-            val sourceKbps = directStream.averageBitrateKbps
-            val smartInitialQuality = if (sourceKbps > 0 && sourceKbps < quality.kbps) {
-                Mp3Quality.entries.filter { it.kbps <= quality.kbps }
-                    .sortedByDescending { it.kbps }
-                    .firstOrNull { it.kbps <= sourceKbps || it == Mp3Quality.Q128 }
-                    ?: quality
-            } else {
-                quality
-            }
-            var activeQualityNote = if (smartInitialQuality != quality) {
-                context.getString(R.string.smart_mp3_auto_adjusted, smartInitialQuality.kbps)
-            } else {
-                initialQualityNote
-            }
-
-            tempSourceFile = File(tempDir, "${safeTitle}_${System.currentTimeMillis()}.${directStream.fileExtension}")
-            val progressCallback: (Int, String) -> Unit = { percent, speedText ->
-                _downloadState.value = DownloadProgressState.Downloading(
-                    title = track.title,
-                    progressPercent = percent,
-                    speedText = speedText,
-                    qualityNote = activeQualityNote,
-                    serverStatusText = activeServerStatus
-                )
-                val statusText = if (speedText.isNotBlank()) {
-                    context.getString(R.string.download_song_downloading) + " (%$percent · $speedText)"
-                } else {
-                    context.getString(R.string.download_song_downloading) + " (%$percent)"
-                }
-                showProgressNotification(
-                    title = track.title,
-                    progress = percent,
-                    indeterminate = false,
-                    statusText = statusText
-                )
-            }
-            try {
-                downloadUrlToFile(directStream.url, tempSourceFile, progressCallback)
-            } catch (dlError: Exception) {
-                val msg = dlError.message.orEmpty()
-                val isBlocked = msg.contains("403") || msg.contains("Forbidden", ignoreCase = true)
-                if (isBlocked && serverMode == DownloadServerMode.AUTO) {
-                    Log.w(TAG, "Doğrudan akış indirmede 403 verdi; Piped/Invidious ile yeniden deneniyor...")
-                    YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
-                    runCatching { tempSourceFile?.delete() }
+                val notifyPipedFallback: (String) -> Unit = {
                     activeServerStatus = pipedStatusText
-                    _downloadState.value = DownloadProgressState.Preparing(
-                        title = track.title,
-                        qualityNote = activeQualityNote,
-                        serverStatusText = pipedStatusText
+                    updateTaskState(
+                        taskId,
+                        DownloadProgressState.Preparing(
+                            title = track.title,
+                            qualityNote = initialQualityNote,
+                            serverStatusText = pipedStatusText
+                        )
                     )
                     showProgressNotification(
+                        ctx = ctx,
                         title = track.title,
                         progress = 0,
                         indeterminate = true,
                         statusText = pipedStatusText
                     )
-                    directStream = youTubeRepository.extractDirectAudioStream(
+                }
+
+                var directStream = if (serverMode != DownloadServerMode.PROXY_FALLBACK && !reuseStreamUrl.isNullOrBlank()) {
+                    Log.i(TAG, "Önizleme ses akışı indirme için yeniden kullanılıyor: ${reuseStreamUrl.take(100)}")
+                    val stream = DirectAudioStream(
+                        url = reuseStreamUrl,
+                        averageBitrateKbps = quality.kbps,
+                        fileExtension = "m4a",
+                        mimeType = "audio/mp4"
+                    )
+                    YouTubeRepository.cacheAudioStream(track.videoWatchUrl, stream)
+                    stream
+                } else {
+                    youTubeRepository.extractDirectAudioStream(
                         videoWatchUrl = track.videoWatchUrl,
                         targetBitrateKbps = quality.kbps,
-                        fastMode = false,
-                        serverMode = DownloadServerMode.PROXY_FALLBACK,
+                        fastMode = fastDownload,
+                        serverMode = serverMode,
                         onProxyFallback = notifyPipedFallback
                     )
-                    tempSourceFile = File(tempDir, "${safeTitle}_${System.currentTimeMillis()}.${directStream.fileExtension}")
-                    downloadUrlToFile(directStream.url, tempSourceFile, progressCallback)
-                } else {
-                    throw dlError
                 }
-            }
-
-            // İstenen kalite LAME ile kodlanamazsa otomatik olarak mevcut en yüksek yedek bit hızını dene
-            val candidateQualities = buildList {
-                add(smartInitialQuality)
-                Mp3Quality.entries
-                    .filter { it.kbps < smartInitialQuality.kbps }
-                    .sortedByDescending { it.kbps }
-                    .forEach { add(it) }
-            }.distinct()
-
-            var resolvedQuality = smartInitialQuality
-            var mp3SizeValid = false
-            var rmsAmplitude = 0.0
-            tempMp3File = File(tempDir, "$safeTitle.mp3")
-
-            for (candidateQuality in candidateQualities) {
-                checkCancelled()
-                activeQualityNote = if (candidateQuality != quality) {
-                    context.getString(R.string.smart_mp3_auto_adjusted, candidateQuality.kbps)
-                } else {
-                    context.getString(R.string.smart_mp3_quality_badge, candidateQuality.kbps)
+                if (directStream.isProxyStream) {
+                    activeServerStatus = pipedStatusText
                 }
-                val convertStartMs = System.currentTimeMillis()
-                var latestConvertPercent = 0
-                var slowHintShown = false
-                _downloadState.value = DownloadProgressState.Converting(
-                    title = track.title,
-                    bitrateKbps = candidateQuality.kbps,
-                    qualityNote = activeQualityNote,
-                    progressPercent = 0,
-                    showSlowHint = false
-                )
-                showProgressNotification(
-                    title = track.title,
-                    progress = 0,
-                    indeterminate = false,
-                    statusText = context.getString(R.string.download_converting_progress, 0)
-                )
+                ctx.checkCancelled()
 
-                runCatching { tempMp3File.delete() }
-                val lameSuccess = coroutineScope {
-                    val slowHintWatcher = launch(Dispatchers.Default) {
-                        delay(CONVERSION_SLOW_HINT_DELAY_MS)
-                        if (isActive && !cancelRequested.get()) {
-                            slowHintShown = true
-                            val currentState = _downloadState.value
-                            if (currentState is DownloadProgressState.Converting) {
-                                _downloadState.value = currentState.copy(showSlowHint = true)
+                val sourceKbps = directStream.averageBitrateKbps
+                val smartInitialQuality = if (sourceKbps > 0 && sourceKbps < quality.kbps) {
+                    Mp3Quality.entries.filter { it.kbps <= quality.kbps }
+                        .sortedByDescending { it.kbps }
+                        .firstOrNull { it.kbps <= sourceKbps || it == Mp3Quality.Q128 }
+                        ?: quality
+                } else {
+                    quality
+                }
+                var activeQualityNote = if (smartInitialQuality != quality) {
+                    context.getString(R.string.smart_mp3_auto_adjusted, smartInitialQuality.kbps)
+                } else {
+                    initialQualityNote
+                }
+
+                val uniqueSuffix = "${System.currentTimeMillis()}_${ctx.notificationId}"
+                tempSourceFile = File(tempDir, "${safeTitle}_$uniqueSuffix.${directStream.fileExtension}")
+                val progressCallback: (Int, String) -> Unit = { percent, speedText ->
+                    updateTaskState(
+                        taskId,
+                        DownloadProgressState.Downloading(
+                            title = track.title,
+                            progressPercent = percent,
+                            speedText = speedText,
+                            qualityNote = activeQualityNote,
+                            serverStatusText = activeServerStatus
+                        )
+                    )
+                    val statusText = if (speedText.isNotBlank()) {
+                        context.getString(R.string.download_song_downloading) + " (%$percent · $speedText)"
+                    } else {
+                        context.getString(R.string.download_song_downloading) + " (%$percent)"
+                    }
+                    showProgressNotification(
+                        ctx = ctx,
+                        title = track.title,
+                        progress = percent,
+                        indeterminate = false,
+                        statusText = statusText
+                    )
+                }
+
+                try {
+                    downloadUrlToFile(ctx, directStream.url, tempSourceFile!!, progressCallback)
+                } catch (dlError: Exception) {
+                    ctx.checkCancelled()
+                    val msg = dlError.message.orEmpty()
+                    val isBlocked = msg.contains("403") || msg.contains("Forbidden", ignoreCase = true)
+                    if (isBlocked && serverMode == DownloadServerMode.AUTO) {
+                        Log.w(TAG, "Doğrudan akış indirmede 403 verdi; Piped/Invidious ile yeniden deneniyor...")
+                        YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
+                        runCatching { tempSourceFile?.delete() }
+                        activeServerStatus = pipedStatusText
+                        updateTaskState(
+                            taskId,
+                            DownloadProgressState.Preparing(
+                                title = track.title,
+                                qualityNote = activeQualityNote,
+                                serverStatusText = pipedStatusText
+                            )
+                        )
+                        showProgressNotification(
+                            ctx = ctx,
+                            title = track.title,
+                            progress = 0,
+                            indeterminate = true,
+                            statusText = pipedStatusText
+                        )
+                        directStream = youTubeRepository.extractDirectAudioStream(
+                            videoWatchUrl = track.videoWatchUrl,
+                            targetBitrateKbps = quality.kbps,
+                            fastMode = false,
+                            serverMode = DownloadServerMode.PROXY_FALLBACK,
+                            onProxyFallback = notifyPipedFallback
+                        )
+                        tempSourceFile = File(tempDir, "${safeTitle}_${System.currentTimeMillis()}_${ctx.notificationId}.${directStream.fileExtension}")
+                        downloadUrlToFile(ctx, directStream.url, tempSourceFile!!, progressCallback)
+                    } else {
+                        throw dlError
+                    }
+                }
+
+                val candidateQualities = buildList {
+                    add(smartInitialQuality)
+                    Mp3Quality.entries
+                        .filter { it.kbps < smartInitialQuality.kbps }
+                        .sortedByDescending { it.kbps }
+                        .forEach { add(it) }
+                }.distinct()
+
+                var resolvedQuality = smartInitialQuality
+                var mp3SizeValid = false
+                var rmsAmplitude = 0.0
+                tempMp3File = File(tempDir, "${safeTitle}_$uniqueSuffix.mp3")
+
+                for (candidateQuality in candidateQualities) {
+                    ctx.checkCancelled()
+                    activeQualityNote = if (candidateQuality != quality) {
+                        context.getString(R.string.smart_mp3_auto_adjusted, candidateQuality.kbps)
+                    } else {
+                        context.getString(R.string.smart_mp3_quality_badge, candidateQuality.kbps)
+                    }
+                    val convertStartMs = System.currentTimeMillis()
+                    var slowHintShown = false
+                    updateTaskState(
+                        taskId,
+                        DownloadProgressState.Converting(
+                            title = track.title,
+                            bitrateKbps = candidateQuality.kbps,
+                            qualityNote = activeQualityNote,
+                            progressPercent = 0,
+                            showSlowHint = false
+                        )
+                    )
+                    showProgressNotification(
+                        ctx = ctx,
+                        title = track.title,
+                        progress = 0,
+                        indeterminate = false,
+                        statusText = context.getString(R.string.download_converting_progress, 0)
+                    )
+
+                    runCatching { tempMp3File!!.delete() }
+                    val lameSuccess = coroutineScope {
+                        val slowHintWatcher = launch(Dispatchers.Default) {
+                            delay(CONVERSION_SLOW_HINT_DELAY_MS)
+                            if (isActive && !ctx.cancelRequested.get()) {
+                                slowHintShown = true
+                                val existing = _activeDownloads.value.firstOrNull { it.taskId == taskId }?.state
+                                if (existing is DownloadProgressState.Converting) {
+                                    updateTaskState(taskId, existing.copy(showSlowHint = true))
+                                }
                             }
                         }
-                    }
-                    try {
-                        LameMp3Encoder.convertToMp3(
-                            inputFile = tempSourceFile,
-                            outputMp3File = tempMp3File,
-                            targetBitrateKbps = candidateQuality.kbps,
-                            isCancelled = { cancelRequested.get() || !isActive },
-                            onProgress = { percent ->
-                                if (cancelRequested.get()) return@convertToMp3
-                                latestConvertPercent = percent
-                                val elapsed = System.currentTimeMillis() - convertStartMs
-                                if (elapsed >= CONVERSION_SLOW_HINT_DELAY_MS) {
-                                    slowHintShown = true
+                        try {
+                            LameMp3Encoder.convertToMp3(
+                                inputFile = tempSourceFile!!,
+                                outputMp3File = tempMp3File!!,
+                                targetBitrateKbps = candidateQuality.kbps,
+                                isCancelled = { ctx.cancelRequested.get() || !isActive },
+                                onProgress = { percent ->
+                                    if (ctx.cancelRequested.get()) return@convertToMp3
+                                    val elapsed = System.currentTimeMillis() - convertStartMs
+                                    if (elapsed >= CONVERSION_SLOW_HINT_DELAY_MS) {
+                                        slowHintShown = true
+                                    }
+                                    updateTaskState(
+                                        taskId,
+                                        DownloadProgressState.Converting(
+                                            title = track.title,
+                                            bitrateKbps = candidateQuality.kbps,
+                                            qualityNote = activeQualityNote,
+                                            progressPercent = percent,
+                                            showSlowHint = slowHintShown
+                                        )
+                                    )
+                                    showProgressNotification(
+                                        ctx = ctx,
+                                        title = track.title,
+                                        progress = percent,
+                                        indeterminate = false,
+                                        statusText = context.getString(R.string.download_converting_progress, percent)
+                                    )
                                 }
-                                _downloadState.value = DownloadProgressState.Converting(
-                                    title = track.title,
-                                    bitrateKbps = candidateQuality.kbps,
-                                    qualityNote = activeQualityNote,
-                                    progressPercent = percent,
-                                    showSlowHint = slowHintShown
-                                )
-                                showProgressNotification(
-                                    title = track.title,
-                                    progress = percent,
-                                    indeterminate = false,
-                                    statusText = context.getString(R.string.download_converting_progress, percent)
-                                )
-                            }
+                            )
+                        } finally {
+                            slowHintWatcher.cancel()
+                        }
+                    }
+                    ctx.checkCancelled()
+                    val sizeOk = lameSuccess && tempMp3File!!.exists() && tempMp3File!!.length() > 0L
+                    val rms = if (sizeOk) {
+                        AudioRmsAnalyzer.calculateFirst5SecondsRms(
+                            context = context,
+                            filePath = tempMp3File!!.absolutePath
                         )
-                    } finally {
-                        slowHintWatcher.cancel()
+                    } else {
+                        0.0
+                    }
+                    if (sizeOk && rms >= SILENT_RMS_THRESHOLD) {
+                        resolvedQuality = candidateQuality
+                        mp3SizeValid = true
+                        rmsAmplitude = rms
+                        break
                     }
                 }
-                checkCancelled()
-                val sizeOk = lameSuccess && tempMp3File.exists() && tempMp3File.length() > 0L
-                val rms = if (sizeOk) {
-                    AudioRmsAnalyzer.calculateFirst5SecondsRms(
+
+                val finalFile: File
+                val finalName: String
+                val finalMime: String
+                val finalRms: Double
+                var warningMsg: String? = null
+
+                if (mp3SizeValid && rmsAmplitude >= SILENT_RMS_THRESHOLD) {
+                    finalFile = tempMp3File!!
+                    finalName = "$safeTitle.mp3"
+                    finalMime = "audio/mpeg"
+                    finalRms = rmsAmplitude
+                    activeQualityNote = if (resolvedQuality != quality) {
+                        context.getString(R.string.smart_mp3_auto_adjusted, resolvedQuality.kbps)
+                    } else {
+                        context.getString(R.string.smart_mp3_quality_badge, resolvedQuality.kbps)
+                    }
+                } else {
+                    Log.e(TAG, "MP3 appears silent — LAME may have failed")
+                    warningMsg = context.getString(R.string.lame_failed_fallback)
+                    finalFile = tempSourceFile!!
+                    finalName = "$safeTitle.${directStream.fileExtension}"
+                    finalMime = directStream.mimeType
+                    finalRms = AudioRmsAnalyzer.calculateFirst5SecondsRms(
                         context = context,
-                        filePath = tempMp3File.absolutePath
+                        filePath = tempSourceFile!!.absolutePath
                     )
-                } else {
-                    0.0
                 }
-                if (sizeOk && rms >= SILENT_RMS_THRESHOLD) {
-                    resolvedQuality = candidateQuality
-                    mp3SizeValid = true
-                    rmsAmplitude = rms
-                    break
-                }
-            }
 
-            val finalFile: File
-            val finalName: String
-            val finalMime: String
-            val finalRms: Double
-            var warningMsg: String? = null
-
-            if (mp3SizeValid && rmsAmplitude >= SILENT_RMS_THRESHOLD) {
-                finalFile = tempMp3File
-                finalName = "$safeTitle.mp3"
-                finalMime = "audio/mpeg"
-                finalRms = rmsAmplitude
-                activeQualityNote = if (resolvedQuality != quality) {
-                    context.getString(R.string.smart_mp3_auto_adjusted, resolvedQuality.kbps)
-                } else {
-                    context.getString(R.string.smart_mp3_quality_badge, resolvedQuality.kbps)
-                }
-            } else {
-                // LAME başarısız veya ses sessiz görünüyorsa orijinal .m4a/.webm dosyasını koru
-                Log.e(TAG, "MP3 appears silent — LAME may have failed")
-                warningMsg = context.getString(R.string.lame_failed_fallback)
-                finalFile = tempSourceFile
-                finalName = "$safeTitle.${directStream.fileExtension}"
-                finalMime = directStream.mimeType
-                finalRms = AudioRmsAnalyzer.calculateFirst5SecondsRms(
-                    context = context,
-                    filePath = tempSourceFile.absolutePath
+                val savedPath = persistAudioToMusicAura(finalFile, finalName, finalMime)
+                val baseName = File(savedPath ?: finalName).nameWithoutExtension
+                downloadAlbumArtJpg(
+                    thumbnailUrl = track.thumbnailUrl,
+                    baseFileName = baseName,
+                    publicSiblingDir = savedPath?.let { File(it).parentFile }
                 )
-            }
+                if (savedPath != null) {
+                    libraryRepository.cacheRmsAmplitude(savedPath, finalRms)
+                }
+                libraryRepository.cacheRmsAmplitude(finalName, finalRms)
 
-            val savedPath = persistAudioToMusicAura(finalFile, finalName, finalMime)
-            val baseName = File(savedPath ?: finalName).nameWithoutExtension
-            downloadAlbumArtJpg(
-                thumbnailUrl = track.thumbnailUrl,
-                baseFileName = baseName,
-                publicSiblingDir = savedPath?.let { File(it).parentFile }
-            )
-            if (savedPath != null) {
-                libraryRepository.cacheRmsAmplitude(savedPath, finalRms)
+                showCompletedNotification(ctx.notificationId, finalName)
+                val result = DownloadProgressState.Completed(
+                    title = track.title,
+                    warningMessage = warningMsg,
+                    qualityNote = activeQualityNote
+                )
+                removeTask(taskId)
+                _downloadState.value = result
+                result
             }
-            libraryRepository.cacheRmsAmplitude(finalName, finalRms)
-
-            showCompletedNotification(finalName)
-            val result = DownloadProgressState.Completed(
-                title = track.title,
-                warningMessage = warningMsg,
-                qualityNote = activeQualityNote
-            )
-            _downloadState.value = result
-            result
         } catch (ce: CancellationException) {
-            Log.i(TAG, "MP3 indirme kullanıcı tarafından iptal edildi.")
-            cancelNotification()
-            _downloadState.value = DownloadProgressState.Idle
+            Log.i(TAG, "MP3 indirme kullanıcı tarafından iptal edildi [$taskId].")
+            removeTask(taskId)
             DownloadProgressState.Idle
         } catch (e: Exception) {
-            if (cancelRequested.get()) {
-                Log.i(TAG, "MP3 indirme iptal edildi (ağ akışı kapatıldı).")
-                cancelNotification()
-                _downloadState.value = DownloadProgressState.Idle
+            if (ctx.cancelRequested.get()) {
+                Log.i(TAG, "MP3 indirme iptal edildi (ağ akışı kapatıldı) [$taskId].")
+                removeTask(taskId)
                 return@withContext DownloadProgressState.Idle
             }
             val rawMessage = e.localizedMessage ?: e.message ?: "Error"
@@ -440,172 +574,231 @@ class MediaDownloadManager(
                     rawMessage == YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE
                 )
             if (is403) {
-                Log.w(TAG, "MP3 indirme IP engeli: $rawMessage")
+                Log.w(TAG, "MP3 indirme IP engeli [$taskId]: $rawMessage")
             } else {
-                Log.e(TAG, "MP3 indirme hatası: $rawMessage", e)
+                Log.e(TAG, "MP3 indirme hatası [$taskId]: $rawMessage", e)
             }
             val errorText = when {
                 isFolderError -> folderError
                 is403 -> YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE
                 else -> context.getString(R.string.download_failed, rawMessage)
             }
-            showFailedNotification(track.title, errorText)
+            showFailedNotification(ctx.notificationId, track.title, errorText)
             val failed = DownloadProgressState.Failed(track.title, errorText)
-            _downloadState.value = failed
+            updateTaskState(taskId, failed)
+            taskContexts.remove(taskId)
             failed
         } finally {
+            taskContexts.remove(taskId)
             runCatching { tempSourceFile?.delete() }
             runCatching { tempMp3File?.delete() }
         }
     }
 
     /**
-     * Seçilen MP4 çözünürlüğünü Movies/Aura (yedek Download/Aura) klasörüne indirir.
+     * Seçilen çözünürlükteki MP4 videoyu Movies/Aura (yedek Download/Aura) klasörüne indirir.
+     * Aynı anda en fazla 3 eşzamanlı görev çalışır; fazlası sırada bekler.
      */
     suspend fun downloadVideoAsMp4(
         track: YouTubeTrackResult,
         option: VideoResolutionOption,
         fastDownload: Boolean = true,
         serverMode: DownloadServerMode = DownloadServerMode.AUTO,
-        forceProxyResolve: Boolean = false
+        forceProxyResolve: Boolean = false,
+        taskId: String = "mp4_${track.videoWatchUrl.hashCode()}_${option.resolutionLabel}_${UUID.randomUUID().toString().take(8)}"
     ): DownloadProgressState = withContext(Dispatchers.IO) {
         activeInstance = this@MediaDownloadManager
-        cancelRequested.set(false)
+        val ctx = TaskExecutionContext(
+            taskId = taskId,
+            notificationId = notificationIdForTask(taskId)
+        )
+        taskContexts[taskId] = ctx
+
         val safeTitle = sanitizeFileName(track.title)
         val pipedStatusText = context.getString(R.string.download_piped_fallback_status)
+        val queuedText = context.getString(R.string.downloads_queued_waiting)
         var activeServerStatus: String? = if (
             forceProxyResolve ||
             serverMode == DownloadServerMode.PROXY_FALLBACK ||
             option.isProxyStream
         ) {
             pipedStatusText
+        } else if (downloadSemaphore.availablePermits == 0) {
+            queuedText
         } else {
             null
         }
-        _downloadState.value = DownloadProgressState.Preparing(
-            title = track.title,
-            serverStatusText = activeServerStatus
-        )
-        showProgressNotification(
-            title = track.title,
-            progress = 0,
-            indeterminate = true,
-            statusText = activeServerStatus ?: context.getString(R.string.download_starting)
+        upsertTask(
+            DownloadTaskItem(
+                taskId = taskId,
+                track = track,
+                mediaLabel = "${option.resolutionLabel} MP4",
+                state = DownloadProgressState.Preparing(
+                    title = track.title,
+                    qualityNote = "${option.resolutionLabel} MP4",
+                    serverStatusText = activeServerStatus
+                ),
+                isAudio = false,
+                videoOption = option
+            )
         )
 
         val tempDir = File(context.cacheDir, "aura_dl_tmp").apply { mkdirs() }
         var activeOption = option
-        var tempVideo = File(tempDir, "${safeTitle}_${activeOption.resolutionLabel}.${activeOption.fileExtension}")
+        val uniqueSuffix = "${System.currentTimeMillis()}_${ctx.notificationId}"
+        var tempVideo = File(tempDir, "${safeTitle}_${activeOption.resolutionLabel}_$uniqueSuffix.${activeOption.fileExtension}")
 
         try {
-            if (forceProxyResolve || serverMode == DownloadServerMode.PROXY_FALLBACK) {
-                activeServerStatus = pipedStatusText
-                _downloadState.value = DownloadProgressState.Preparing(
-                    title = track.title,
-                    serverStatusText = pipedStatusText
+            downloadSemaphore.withPermit {
+                ctx.checkCancelled()
+                if (!forceProxyResolve && serverMode != DownloadServerMode.PROXY_FALLBACK && !option.isProxyStream) {
+                    activeServerStatus = null
+                } else {
+                    activeServerStatus = pipedStatusText
+                }
+                updateTaskState(
+                    taskId,
+                    DownloadProgressState.Preparing(
+                        title = track.title,
+                        qualityNote = "${activeOption.resolutionLabel} MP4",
+                        serverStatusText = activeServerStatus
+                    )
                 )
-                val proxyOptions = youTubeRepository.extractAvailableVideoStreams(
-                    videoWatchUrl = track.videoWatchUrl,
-                    fastMode = false,
-                    serverMode = DownloadServerMode.PROXY_FALLBACK,
-                    onProxyFallback = {
-                        activeServerStatus = pipedStatusText
-                        _downloadState.value = DownloadProgressState.Preparing(
+                showProgressNotification(
+                    ctx = ctx,
+                    title = track.title,
+                    progress = 0,
+                    indeterminate = true,
+                    statusText = activeServerStatus ?: context.getString(R.string.download_starting)
+                )
+
+                if (forceProxyResolve || serverMode == DownloadServerMode.PROXY_FALLBACK) {
+                    activeServerStatus = pipedStatusText
+                    updateTaskState(
+                        taskId,
+                        DownloadProgressState.Preparing(
                             title = track.title,
+                            qualityNote = "${activeOption.resolutionLabel} MP4",
                             serverStatusText = pipedStatusText
                         )
-                    }
-                )
-                activeOption = proxyOptions.firstOrNull { it.heightPx == option.heightPx }
-                    ?: proxyOptions.firstOrNull()
-                    ?: throw IllegalStateException(YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE)
-                tempVideo = File(tempDir, "${safeTitle}_${activeOption.resolutionLabel}.${activeOption.fileExtension}")
-            }
-
-            val videoProgressCallback: (Int, String) -> Unit = { percent, speedText ->
-                _downloadState.value = DownloadProgressState.Downloading(
-                    title = track.title,
-                    progressPercent = percent,
-                    speedText = speedText,
-                    serverStatusText = activeServerStatus
-                )
-                val statusText = if (speedText.isNotBlank()) {
-                    "${activeOption.resolutionLabel} (%$percent · $speedText)"
-                } else {
-                    "${activeOption.resolutionLabel} (%$percent)"
-                }
-                showProgressNotification(
-                    title = track.title,
-                    progress = percent,
-                    indeterminate = false,
-                    statusText = statusText
-                )
-            }
-            try {
-                downloadUrlToFile(activeOption.url, tempVideo, videoProgressCallback)
-            } catch (dlError: Exception) {
-                val msg = dlError.message.orEmpty()
-                val isBlocked = msg.contains("403") || msg.contains("Forbidden", ignoreCase = true)
-                if (isBlocked && serverMode == DownloadServerMode.AUTO) {
-                    Log.w(TAG, "Video indirmede 403 verdi; Piped/Invidious ile yeniden deneniyor...")
-                    YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
-                    runCatching { tempVideo.delete() }
-                    activeServerStatus = pipedStatusText
-                    _downloadState.value = DownloadProgressState.Preparing(
-                        title = track.title,
-                        serverStatusText = pipedStatusText
-                    )
-                    showProgressNotification(
-                        title = track.title,
-                        progress = 0,
-                        indeterminate = true,
-                        statusText = pipedStatusText
                     )
                     val proxyOptions = youTubeRepository.extractAvailableVideoStreams(
                         videoWatchUrl = track.videoWatchUrl,
                         fastMode = false,
-                        serverMode = DownloadServerMode.PROXY_FALLBACK
+                        serverMode = DownloadServerMode.PROXY_FALLBACK,
+                        onProxyFallback = {
+                            activeServerStatus = pipedStatusText
+                            updateTaskState(
+                                taskId,
+                                DownloadProgressState.Preparing(
+                                    title = track.title,
+                                    qualityNote = "${activeOption.resolutionLabel} MP4",
+                                    serverStatusText = pipedStatusText
+                                )
+                            )
+                        }
                     )
                     activeOption = proxyOptions.firstOrNull { it.heightPx == option.heightPx }
                         ?: proxyOptions.firstOrNull()
-                        ?: throw dlError
-                    tempVideo = File(tempDir, "${safeTitle}_${activeOption.resolutionLabel}.${activeOption.fileExtension}")
-                    downloadUrlToFile(activeOption.url, tempVideo, videoProgressCallback)
-                } else {
-                    throw dlError
+                        ?: throw IllegalStateException(YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE)
+                    tempVideo = File(tempDir, "${safeTitle}_${activeOption.resolutionLabel}_$uniqueSuffix.${activeOption.fileExtension}")
                 }
+
+                val videoProgressCallback: (Int, String) -> Unit = { percent, speedText ->
+                    updateTaskState(
+                        taskId,
+                        DownloadProgressState.Downloading(
+                            title = track.title,
+                            progressPercent = percent,
+                            speedText = speedText,
+                            qualityNote = "${activeOption.resolutionLabel} MP4",
+                            serverStatusText = activeServerStatus
+                        )
+                    )
+                    val statusText = if (speedText.isNotBlank()) {
+                        "${activeOption.resolutionLabel} (%$percent · $speedText)"
+                    } else {
+                        "${activeOption.resolutionLabel} (%$percent)"
+                    }
+                    showProgressNotification(
+                        ctx = ctx,
+                        title = track.title,
+                        progress = percent,
+                        indeterminate = false,
+                        statusText = statusText
+                    )
+                }
+                try {
+                    downloadUrlToFile(ctx, activeOption.url, tempVideo, videoProgressCallback)
+                } catch (dlError: Exception) {
+                    ctx.checkCancelled()
+                    val msg = dlError.message.orEmpty()
+                    val isBlocked = msg.contains("403") || msg.contains("Forbidden", ignoreCase = true)
+                    if (isBlocked && serverMode == DownloadServerMode.AUTO) {
+                        Log.w(TAG, "Video indirmede 403 verdi; Piped/Invidious ile yeniden deneniyor...")
+                        YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
+                        runCatching { tempVideo.delete() }
+                        activeServerStatus = pipedStatusText
+                        updateTaskState(
+                            taskId,
+                            DownloadProgressState.Preparing(
+                                title = track.title,
+                                qualityNote = "${activeOption.resolutionLabel} MP4",
+                                serverStatusText = pipedStatusText
+                            )
+                        )
+                        showProgressNotification(
+                            ctx = ctx,
+                            title = track.title,
+                            progress = 0,
+                            indeterminate = true,
+                            statusText = pipedStatusText
+                        )
+                        val proxyOptions = youTubeRepository.extractAvailableVideoStreams(
+                            videoWatchUrl = track.videoWatchUrl,
+                            fastMode = false,
+                            serverMode = DownloadServerMode.PROXY_FALLBACK
+                        )
+                        activeOption = proxyOptions.firstOrNull { it.heightPx == option.heightPx }
+                            ?: proxyOptions.firstOrNull()
+                            ?: throw dlError
+                        tempVideo = File(tempDir, "${safeTitle}_${activeOption.resolutionLabel}_$uniqueSuffix.${activeOption.fileExtension}")
+                        downloadUrlToFile(ctx, activeOption.url, tempVideo, videoProgressCallback)
+                    } else {
+                        throw dlError
+                    }
+                }
+
+                if (!tempVideo.exists() || tempVideo.length() == 0L) {
+                    throw IllegalStateException("Boş video dosyası indirildi.")
+                }
+
+                val finalName = "${safeTitle}_${activeOption.resolutionLabel}.${activeOption.fileExtension}"
+                val savedPath = persistVideoToMoviesAura(tempVideo, finalName, activeOption.mimeType)
+                val baseName = File(savedPath ?: finalName).nameWithoutExtension
+                downloadAlbumArtJpg(
+                    thumbnailUrl = track.thumbnailUrl,
+                    baseFileName = baseName,
+                    publicSiblingDir = savedPath?.let { File(it).parentFile }
+                )
+
+                showCompletedNotification(ctx.notificationId, finalName)
+                val result = DownloadProgressState.Completed(track.title)
+                removeTask(taskId)
+                _downloadState.value = result
+                result
             }
-
-            if (!tempVideo.exists() || tempVideo.length() == 0L) {
-                throw IllegalStateException("Boş video dosyası indirildi.")
-            }
-
-            val finalName = "${safeTitle}_${activeOption.resolutionLabel}.${activeOption.fileExtension}"
-            val savedPath = persistVideoToMoviesAura(tempVideo, finalName, activeOption.mimeType)
-            val baseName = File(savedPath ?: finalName).nameWithoutExtension
-            downloadAlbumArtJpg(
-                thumbnailUrl = track.thumbnailUrl,
-                baseFileName = baseName,
-                publicSiblingDir = savedPath?.let { File(it).parentFile }
-            )
-
-            showCompletedNotification(finalName)
-            val result = DownloadProgressState.Completed(track.title)
-            _downloadState.value = result
-            result
         } catch (ce: CancellationException) {
-            Log.i(TAG, "MP4 indirme kullanıcı tarafından iptal edildi.")
-            cancelNotification()
-            _downloadState.value = DownloadProgressState.Idle
+            Log.i(TAG, "MP4 indirme kullanıcı tarafından iptal edildi [$taskId].")
+            removeTask(taskId)
             DownloadProgressState.Idle
         } catch (e: Exception) {
-            if (cancelRequested.get()) {
-                Log.i(TAG, "MP4 indirme iptal edildi (ağ akışı kapatıldı).")
-                cancelNotification()
-                _downloadState.value = DownloadProgressState.Idle
+            if (ctx.cancelRequested.get()) {
+                Log.i(TAG, "MP4 indirme iptal edildi (ağ akışı kapatıldı) [$taskId].")
+                removeTask(taskId)
                 return@withContext DownloadProgressState.Idle
             }
-            Log.e(TAG, "MP4 indirme hatası: ${e.message}", e)
+            Log.e(TAG, "MP4 indirme hatası [$taskId]: ${e.message}", e)
             val rawMessage = e.localizedMessage ?: e.message ?: "Error"
             val folderError = context.getString(R.string.download_folder_creation_failed)
             val isFolderError = rawMessage.contains("klasörü oluşturulamadı", ignoreCase = true)
@@ -620,40 +813,53 @@ class MediaDownloadManager(
                 is403 -> YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE
                 else -> context.getString(R.string.download_failed, rawMessage)
             }
-            showFailedNotification(track.title, errorText)
+            showFailedNotification(ctx.notificationId, track.title, errorText)
             val failed = DownloadProgressState.Failed(track.title, errorText)
-            _downloadState.value = failed
+            updateTaskState(taskId, failed)
+            taskContexts.remove(taskId)
             failed
         } finally {
+            taskContexts.remove(taskId)
             runCatching { tempVideo.delete() }
         }
     }
 
     /**
-     * Devam eden indirmeyi veya dönüştürmeyi anında iptal eder, açık ağ bağlantılarını keser ve bildirimi kapatır.
+     * Belirtilen indirme görevini hemen iptal eder, açık ağ çağrılarını keser ve bildirimi kapatır.
      */
-    fun cancelActiveDownload() {
-        cancelRequested.set(true)
-        val snapshot = activeCalls.toList()
-        activeCalls.clear()
-        snapshot.forEach { call ->
-            runCatching { call.cancel() }
+    fun cancelDownload(taskId: String) {
+        val ctx = taskContexts[taskId]
+        if (ctx != null) {
+            ctx.cancelRequested.set(true)
+            val snapshot = ctx.activeCalls.toList()
+            ctx.activeCalls.clear()
+            snapshot.forEach { call -> runCatching { call.cancel() } }
+            cancelNotification(ctx.notificationId)
         }
-        cancelNotification()
-        _downloadState.value = DownloadProgressState.Idle
+        removeTask(taskId)
     }
 
-    private fun checkCancelled() {
-        if (cancelRequested.get()) {
-            throw CancellationException("Download cancelled by user")
-        }
+    /**
+     * Devam eden tüm indirme ve dönüştürme işlemlerini iptal eder, açık ağ bağlantılarını keser ve bildirimleri kapatır.
+     */
+    fun cancelActiveDownload() {
+        val allIds = (taskContexts.keys + _activeDownloads.value.map { it.taskId }).distinct()
+        allIds.forEach { id -> cancelDownload(id) }
+        _downloadState.value = DownloadProgressState.Idle
     }
 
     /**
      * Tamamlanan veya başarısız olan indirme durumunu sıfırlar.
      */
     fun resetDownloadState() {
-        _downloadState.value = DownloadProgressState.Idle
+        synchronized(tasksLock) {
+            _activeDownloads.value = _activeDownloads.value.filter {
+                it.state is DownloadProgressState.Preparing ||
+                    it.state is DownloadProgressState.Downloading ||
+                    it.state is DownloadProgressState.Converting
+            }
+            _downloadState.value = _activeDownloads.value.lastOrNull()?.state ?: DownloadProgressState.Idle
+        }
     }
 
     /**
@@ -661,6 +867,7 @@ class MediaDownloadManager(
      * dosyayı indirir ve anlık indirme hızını (örn. 1.2 MB/s) hesaplayıp bildirir.
      */
     private suspend fun downloadUrlToFile(
+        ctx: TaskExecutionContext,
         url: String,
         targetFile: File,
         onProgress: (percent: Int, speedText: String) -> Unit
@@ -669,11 +876,11 @@ class MediaDownloadManager(
         var acceptRanges = false
 
         // 1. Sunucu boyutu ve Range desteğini kontrol et
-        checkCancelled()
+        ctx.checkCancelled()
         runCatching {
             val headRequest = Request.Builder().url(url).head().build()
             val call = AuraHttpClientProvider.mediaStreamClient.newCall(headRequest)
-            activeCalls.add(call)
+            ctx.activeCalls.add(call)
             try {
                 call.execute().use { response ->
                     if (response.isSuccessful) {
@@ -684,10 +891,10 @@ class MediaDownloadManager(
                     }
                 }
             } finally {
-                activeCalls.remove(call)
+                ctx.activeCalls.remove(call)
             }
         }
-        checkCancelled()
+        ctx.checkCancelled()
 
         // Eğer HEAD ile boyut alınamadıysa, Range: bytes=0-0 ile sorgula
         if (totalBytes <= 0) {
@@ -697,7 +904,7 @@ class MediaDownloadManager(
                     .header("Range", "bytes=0-0")
                     .build()
                 val call = AuraHttpClientProvider.mediaStreamClient.newCall(rangeProbe)
-                activeCalls.add(call)
+                ctx.activeCalls.add(call)
                 try {
                     call.execute().use { probeResponse ->
                         if (probeResponse.code == 206) {
@@ -711,11 +918,11 @@ class MediaDownloadManager(
                         }
                     }
                 } finally {
-                    activeCalls.remove(call)
+                    ctx.activeCalls.remove(call)
                 }
             }
         }
-        checkCancelled()
+        ctx.checkCancelled()
 
         // 1 MB'tan büyük ve Range destekleyen içerikler için 4 paralel chunk indirme dene
         val canUseParallel = acceptRanges && totalBytes >= 1024 * 1024L
@@ -723,10 +930,10 @@ class MediaDownloadManager(
 
         if (canUseParallel && numChunks > 1) {
             val parallelResult = runCatching {
-                downloadParallelChunks(url, targetFile, totalBytes, numChunks, onProgress)
+                downloadParallelChunks(ctx, url, targetFile, totalBytes, numChunks, onProgress)
             }
             val err = parallelResult.exceptionOrNull()
-            if (err is CancellationException || cancelRequested.get()) {
+            if (err is CancellationException || ctx.cancelRequested.get()) {
                 throw CancellationException("Download cancelled by user")
             }
             if (err != null) {
@@ -738,15 +945,16 @@ class MediaDownloadManager(
             }
         }
 
-        checkCancelled()
+        ctx.checkCancelled()
         // Yedek / Doğrudan: Tekil akış ile indirme
-        downloadSingleStreamToFile(url, targetFile, totalBytes, onProgress)
+        downloadSingleStreamToFile(ctx, url, targetFile, totalBytes, onProgress)
     }
 
     /**
      * HTTP Range istekleri ile 4 paralel chunk indirir ve part dosyalarını birleştirir.
      */
     private suspend fun downloadParallelChunks(
+        ctx: TaskExecutionContext,
         url: String,
         targetFile: File,
         totalBytes: Long,
@@ -775,14 +983,14 @@ class MediaDownloadManager(
         try {
             val jobs = ranges.mapIndexed { index, (start, end) ->
                 async(Dispatchers.IO) {
-                    checkCancelled()
+                    ctx.checkCancelled()
                     val request = Request.Builder()
                         .url(url)
                         .header("Range", "bytes=$start-$end")
                         .build()
 
                     val call = AuraHttpClientProvider.mediaStreamClient.newCall(request)
-                    activeCalls.add(call)
+                    ctx.activeCalls.add(call)
                     try {
                         call.execute().use { response ->
                             if (response.code != 206) {
@@ -793,7 +1001,7 @@ class MediaDownloadManager(
                                 FileOutputStream(partFiles[index]).use { output ->
                                     val buffer = ByteArray(16 * 1024)
                                     while (true) {
-                                        checkCancelled()
+                                        ctx.checkCancelled()
                                         val read = input.read(buffer)
                                         if (read == -1) break
                                         output.write(buffer, 0, read)
@@ -815,7 +1023,7 @@ class MediaDownloadManager(
                                             }
                                         }
 
-                                        if (totalBytes > 0 && !cancelRequested.get()) {
+                                        if (totalBytes > 0 && !ctx.cancelRequested.get()) {
                                             val percent = ((currentTotal * 100) / totalBytes).toInt().coerceIn(0, 100)
                                             if (percent != lastReportedPercent) {
                                                 lastReportedPercent = percent
@@ -828,18 +1036,18 @@ class MediaDownloadManager(
                             }
                         }
                     } finally {
-                        activeCalls.remove(call)
+                        ctx.activeCalls.remove(call)
                     }
                 }
             }
 
             jobs.awaitAll()
-            checkCancelled()
+            ctx.checkCancelled()
 
             // Tüm parçalar indiğinde tek dosyada birleştir
             FileOutputStream(targetFile).use { output ->
                 for (part in partFiles) {
-                    checkCancelled()
+                    ctx.checkCancelled()
                     part.inputStream().use { input ->
                         input.copyTo(output)
                     }
@@ -858,15 +1066,16 @@ class MediaDownloadManager(
      * Tekil akış ile indirme ve anlık hız hesaplama.
      */
     private fun downloadSingleStreamToFile(
+        ctx: TaskExecutionContext,
         url: String,
         targetFile: File,
         knownTotalBytes: Long,
         onProgress: (percent: Int, speedText: String) -> Unit
     ) {
-        checkCancelled()
+        ctx.checkCancelled()
         val request = Request.Builder().url(url).build()
         val call = AuraHttpClientProvider.mediaStreamClient.newCall(request)
-        activeCalls.add(call)
+        ctx.activeCalls.add(call)
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
@@ -884,7 +1093,7 @@ class MediaDownloadManager(
                     FileOutputStream(targetFile).use { output ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
-                            checkCancelled()
+                            ctx.checkCancelled()
                             val read = input.read(buffer)
                             if (read == -1) break
                             output.write(buffer, 0, read)
@@ -902,7 +1111,7 @@ class MediaDownloadManager(
                                 lastSpeedBytes = downloadedBytes
                             }
 
-                            if (totalBytes > 0 && !cancelRequested.get()) {
+                            if (totalBytes > 0 && !ctx.cancelRequested.get()) {
                                 val percent = ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
                                 if (percent != lastReported) {
                                     lastReported = percent
@@ -913,12 +1122,12 @@ class MediaDownloadManager(
                         output.flush()
                     }
                 }
-                if (!cancelRequested.get()) {
+                if (!ctx.cancelRequested.get()) {
                     onProgress(100, currentSpeedText)
                 }
             }
         } finally {
-            activeCalls.remove(call)
+            ctx.activeCalls.remove(call)
         }
     }
 
@@ -1207,28 +1416,30 @@ class MediaDownloadManager(
     /**
      * İndirme bildirimindeki İptal düğmesine basıldığında DownloadCancelReceiver'ı tetikleyen PendingIntent üretir.
      */
-    private fun createCancelDownloadPendingIntent(): PendingIntent {
+    private fun createCancelDownloadPendingIntent(taskId: String, requestCode: Int): PendingIntent {
         val intent = Intent(context, DownloadCancelReceiver::class.java).apply {
             action = ACTION_CANCEL_DOWNLOAD
+            putExtra(EXTRA_TASK_ID, taskId)
         }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        return PendingIntent.getBroadcast(context, 1002, intent, flags)
+        return PendingIntent.getBroadcast(context, requestCode, intent, flags)
     }
 
     /**
      * İndirme ilerleme bildirimini sistem çekmecesinde ve kilit ekranında gösterir.
      */
     private fun showProgressNotification(
+        ctx: TaskExecutionContext,
         title: String,
         progress: Int,
         indeterminate: Boolean,
         statusText: String? = null
     ) {
-        if (!hasNotificationPermission() || cancelRequested.get()) return
+        if (!hasNotificationPermission() || ctx.cancelRequested.get()) return
         val content = statusText ?: if (indeterminate) {
             context.getString(R.string.download_starting)
         } else {
@@ -1246,24 +1457,24 @@ class MediaDownloadManager(
             .addAction(
                 R.drawable.ic_notification_cancel,
                 context.getString(R.string.cancel),
-                createCancelDownloadPendingIntent()
+                createCancelDownloadPendingIntent(ctx.taskId, ctx.notificationId)
             )
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
 
         runCatching {
-            notificationManager.notify(NOTIFICATION_ID, builder.build())
+            notificationManager.notify(ctx.notificationId, builder.build())
         }
     }
 
     /**
-     * İndirme bittiğinde aynı bildirimi 'İndirildi' başlığıyla günceller;
+     * İndirme bittiğinde bildirimi 'İndirildi' başlığıyla günceller;
      * kaydırarak silinebilir (swipe-to-dismiss) ve 3 saniye sonra otomatik kapanır.
      */
-    private fun showCompletedNotification(fileName: String) {
+    private fun showCompletedNotification(notificationId: Int, fileName: String) {
         if (!hasNotificationPermission()) return
         runCatching {
-            notificationManager.cancel(NOTIFICATION_ID)
+            notificationManager.cancel(notificationId)
         }
         val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETE_ID)
             .setSmallIcon(R.drawable.ic_stat_notification)
@@ -1278,15 +1489,14 @@ class MediaDownloadManager(
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
 
         runCatching {
-            notificationManager.notify(NOTIFICATION_ID, builder.build())
+            notificationManager.notify(notificationId, builder.build())
         }
     }
 
     /**
-     * İndirme başarısız olduğunda aynı bildirimi hata mesajıyla günceller.
-     * Kaydırarak silinebilir veya dokunulduğunda kapanır.
+     * İndirme başarısız olduğunda bildirimi hata mesajıyla günceller.
      */
-    private fun showFailedNotification(title: String, errorMessage: String) {
+    private fun showFailedNotification(notificationId: Int, title: String, errorMessage: String) {
         if (!hasNotificationPermission()) return
         val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETE_ID)
             .setSmallIcon(R.drawable.ic_stat_notification)
@@ -1294,24 +1504,24 @@ class MediaDownloadManager(
             .setContentText(errorMessage)
             .setStyle(NotificationCompat.BigTextStyle().bigText(errorMessage))
             .setProgress(0, 0, false)
-            .setOngoing(false) // Kaydırarak silinebilir
+            .setOngoing(false)
             .setAutoCancel(true)
-            .setTimeoutAfter(8000L) // 8 saniye sonra otomatik kapanır veya kullanıcı kaydırarak kapatabilir
+            .setTimeoutAfter(8000L)
             .setContentIntent(createOpenAppPendingIntent())
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC) // Kilit ekranında görünür
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
 
         runCatching {
-            notificationManager.notify(NOTIFICATION_ID, builder.build())
+            notificationManager.notify(notificationId, builder.build())
         }
     }
 
     /**
      * Aktif indirme bildirimini kapatır.
      */
-    fun cancelNotification() {
+    fun cancelNotification(notificationId: Int = NOTIFICATION_ID_BASE) {
         runCatching {
-            notificationManager.cancel(NOTIFICATION_ID)
+            notificationManager.cancel(notificationId)
         }
     }
 

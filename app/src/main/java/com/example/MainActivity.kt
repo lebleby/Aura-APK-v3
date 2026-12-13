@@ -38,9 +38,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Search
@@ -67,8 +69,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -88,6 +97,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.data.AuraThemeType
 import com.example.ui.AuraViewModel
+import com.example.ui.components.ActiveDownloadsBottomSheet
 import com.example.ui.components.AddToPlaylistBottomSheet
 import com.example.ui.components.CreatePlaylistDialog
 import com.example.ui.components.DeletePlaylistConfirmDialog
@@ -97,6 +107,7 @@ import com.example.ui.components.LibrarySortBottomSheet
 import com.example.ui.components.Mp4ResolutionBottomSheet
 import com.example.ui.components.SleepTimerBottomSheet
 import com.example.ui.components.TrackInfoDialog
+import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.OnboardingScreen
@@ -110,6 +121,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.serialization.Serializable
+
+@Serializable
+data object HomeRoute
 
 @Serializable
 data object SearchRoute
@@ -168,14 +182,8 @@ class MainActivity : AppCompatActivity() {
             setTheme(R.style.Theme_Aura)
         }
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT
-            ),
-            navigationBarStyle = SystemBarStyle.auto(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT
-            )
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
@@ -235,13 +243,15 @@ fun AuraAppRoot(
     onConsumeShortcut: () -> Unit = {}
 ) {
     val isInitialReady by viewModel.isInitialReady.collectAsStateWithLifecycle()
+    val isThemeLoaded by viewModel.isThemeLoaded.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
+    val homeFeedState by viewModel.homeFeedState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val searchHistory by viewModel.searchHistoryState.collectAsStateWithLifecycle()
     val sheetsState by viewModel.sheetsState.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val filteredFavorites by viewModel.filteredFavoritesState.collectAsStateWithLifecycle()
-    val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+    val activeDownloads by viewModel.activeDownloadsState.collectAsStateWithLifecycle()
     val previewState by viewModel.previewState.collectAsStateWithLifecycle()
     val nowPlayingState by viewModel.nowPlayingState.collectAsStateWithLifecycle()
     val equalizerState by viewModel.equalizerState.collectAsStateWithLifecycle()
@@ -340,7 +350,8 @@ fun AuraAppRoot(
         }
     }
 
-    val isMainTabRoute = currentDestination?.hasRoute<SearchRoute>() == true ||
+    val isMainTabRoute = currentDestination?.hasRoute<HomeRoute>() == true ||
+        currentDestination?.hasRoute<SearchRoute>() == true ||
         currentDestination?.hasRoute<PlayerRoute>() == true ||
         currentDestination?.hasRoute<LibraryRoute>() == true
     val isPlayerOrVideo = currentDestination?.hasRoute<PlayerRoute>() == true ||
@@ -348,7 +359,44 @@ fun AuraAppRoot(
         currentDestination?.hasRoute<VideoPlayerRoute>() == true
     val showMiniPlayer = nowPlayingState.activeTrack != null && !isPlayerOrVideo
 
+    val minimizePlayerToTab: () -> Unit = {
+        if (!navController.popBackStack()) {
+            navController.navigate(HomeRoute) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
     val view = LocalView.current
+    if (!isInitialReady || !isThemeLoaded) {
+        if (!view.isInEditMode) {
+            SideEffect {
+                val window = (view.context as? Activity)?.window ?: return@SideEffect
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isNavigationBarContrastEnforced = false
+                }
+                val insetsController = WindowInsetsControllerCompat(window, view)
+                insetsController.isAppearanceLightStatusBars = false
+                insetsController.isAppearanceLightNavigationBars = false
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0A0806))
+        )
+        return
+    }
+
     if (!view.isInEditMode) {
         val useLightSystemBars = !settings.darkMode || settings.selectedTheme == AuraThemeType.LIGHT
         SideEffect {
@@ -373,13 +421,6 @@ fun AuraAppRoot(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             when {
-                !isInitialReady -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFF0A0806))
-                    )
-                }
                 !settings.onboardingCompleted -> {
                     OnboardingScreen(
                         onFinishOnboarding = viewModel::completeOnboarding,
@@ -402,128 +443,118 @@ fun AuraAppRoot(
                             contentWindowInsets = WindowInsets.safeDrawing,
                             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                             bottomBar = {
-                                if (showMiniPlayer || showBottomNav) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(
-                                                if (!showBottomNav) {
-                                                    Modifier.windowInsetsPadding(WindowInsets.navigationBars)
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
+                                if (showBottomNav) {
+                                    val navItemColors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                    )
+                                    NavigationBar(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        tonalElevation = 0.dp,
+                                        windowInsets = NavigationBarDefaults.windowInsets
                                     ) {
-                                        AnimatedVisibility(
-                                            visible = showMiniPlayer,
-                                            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                                            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
-                                        ) {
-                                            FloatingMiniPlayerBar(
-                                                state = nowPlayingState,
-                                                onTogglePlayPause = viewModel.playerController::toggleNowPlayingPlayPause,
-                                                onNext = viewModel.playerController::skipToNext,
-                                                onOpenNowPlaying = {
-                                                    navController.navigate(PlayerRoute) {
-                                                        popUpTo(navController.graph.findStartDestination().id) {
-                                                            saveState = true
-                                                        }
-                                                        launchSingleTop = true
-                                                        restoreState = true
+                                        val onHome = currentDestination?.hasRoute<HomeRoute>() == true
+                                        val onSearch = currentDestination?.hasRoute<SearchRoute>() == true
+                                        val onPlayer = currentDestination?.hasRoute<PlayerRoute>() == true
+                                        val onLibrary = currentDestination?.hasRoute<LibraryRoute>() == true
+
+                                        NavigationBarItem(
+                                            selected = onHome,
+                                            onClick = {
+                                                navController.navigate(HomeRoute) {
+                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                        saveState = true
                                                     }
-                                                },
-                                                onClose = viewModel::stopAndClearPlayback
-                                            )
-                                        }
-                                        if (showBottomNav) {
-                                            val navItemColors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                            )
-                                            NavigationBar(
-                                                containerColor = MaterialTheme.colorScheme.surface,
-                                                tonalElevation = 0.dp,
-                                                windowInsets = NavigationBarDefaults.windowInsets
-                                            ) {
-                                                val onSearch = currentDestination?.hasRoute<SearchRoute>() == true
-                                                val onPlayer = currentDestination?.hasRoute<PlayerRoute>() == true
-                                                val onLibrary = currentDestination?.hasRoute<LibraryRoute>() == true
-
-                                                NavigationBarItem(
-                                                    selected = onSearch,
-                                                    onClick = {
-                                                        navController.navigate(SearchRoute) {
-                                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                                saveState = true
-                                                            }
-                                                            launchSingleTop = true
-                                                            restoreState = true
-                                                        }
-                                                    },
-                                                    icon = {
-                                                        Icon(
-                                                            imageVector = if (onSearch) Icons.Rounded.Search else Icons.Outlined.Search,
-                                                            contentDescription = stringResource(R.string.nav_search),
-                                                            modifier = Modifier.size(28.dp)
-                                                        )
-                                                    },
-                                                    label = null,
-                                                    alwaysShowLabel = false,
-                                                    colors = navItemColors,
-                                                    modifier = Modifier.testTag("nav_tab_search")
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (onHome) Icons.Rounded.Home else Icons.Outlined.Home,
+                                                    contentDescription = stringResource(R.string.nav_home),
+                                                    modifier = Modifier.size(28.dp)
                                                 )
+                                            },
+                                            label = null,
+                                            alwaysShowLabel = false,
+                                            colors = navItemColors,
+                                            modifier = Modifier.testTag("nav_tab_home")
+                                        )
 
-                                                NavigationBarItem(
-                                                    selected = onPlayer,
-                                                    onClick = {
-                                                        navController.navigate(PlayerRoute) {
-                                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                                saveState = true
-                                                            }
-                                                            launchSingleTop = true
-                                                            restoreState = true
-                                                        }
-                                                    },
-                                                    icon = {
-                                                        Icon(
-                                                            imageVector = if (onPlayer) Icons.Rounded.PlayCircle else Icons.Outlined.PlayCircle,
-                                                            contentDescription = stringResource(R.string.nav_player),
-                                                            modifier = Modifier.size(28.dp)
-                                                        )
-                                                    },
-                                                    label = null,
-                                                    alwaysShowLabel = false,
-                                                    colors = navItemColors,
-                                                    modifier = Modifier.testTag("nav_tab_player")
+                                        NavigationBarItem(
+                                            selected = onSearch,
+                                            onClick = {
+                                                navController.navigate(SearchRoute) {
+                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                        saveState = true
+                                                    }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (onSearch) Icons.Rounded.Search else Icons.Outlined.Search,
+                                                    contentDescription = stringResource(R.string.nav_search),
+                                                    modifier = Modifier.size(28.dp)
                                                 )
+                                            },
+                                            label = null,
+                                            alwaysShowLabel = false,
+                                            colors = navItemColors,
+                                            modifier = Modifier.testTag("nav_tab_search")
+                                        )
 
-                                                NavigationBarItem(
-                                                    selected = onLibrary,
-                                                    onClick = {
-                                                        viewModel.refreshLibrary()
-                                                        navController.navigate(LibraryRoute) {
-                                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                                saveState = true
-                                                            }
-                                                            launchSingleTop = true
-                                                            restoreState = true
-                                                        }
-                                                    },
-                                                    icon = {
-                                                        Icon(
-                                                            imageVector = if (onLibrary) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic,
-                                                            contentDescription = stringResource(R.string.nav_library),
-                                                            modifier = Modifier.size(28.dp)
-                                                        )
-                                                    },
-                                                    label = null,
-                                                    alwaysShowLabel = false,
-                                                    colors = navItemColors,
-                                                    modifier = Modifier.testTag("nav_tab_library")
+                                        NavigationBarItem(
+                                            selected = onPlayer,
+                                            onClick = {
+                                                navController.navigate(PlayerRoute) {
+                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                        saveState = true
+                                                    }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (onPlayer) Icons.Rounded.PlayCircle else Icons.Outlined.PlayCircle,
+                                                    contentDescription = stringResource(R.string.nav_player),
+                                                    modifier = Modifier.size(28.dp)
                                                 )
-                                            }
-                                        }
+                                            },
+                                            label = null,
+                                            alwaysShowLabel = false,
+                                            colors = navItemColors,
+                                            modifier = Modifier.testTag("nav_tab_player")
+                                        )
+
+                                        NavigationBarItem(
+                                            selected = onLibrary,
+                                            onClick = {
+                                                viewModel.refreshLibrary()
+                                                navController.navigate(LibraryRoute) {
+                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                        saveState = true
+                                                    }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (onLibrary) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic,
+                                                    contentDescription = stringResource(R.string.nav_library),
+                                                    modifier = Modifier.size(28.dp)
+                                                )
+                                            },
+                                            label = null,
+                                            alwaysShowLabel = false,
+                                            colors = navItemColors,
+                                            modifier = Modifier.testTag("nav_tab_library")
+                                        )
                                     }
                                 }
                             }
@@ -538,9 +569,30 @@ fun AuraAppRoot(
                                     NavigationRail(
                                         containerColor = MaterialTheme.colorScheme.surface
                                     ) {
+                                        val onHome = currentDestination?.hasRoute<HomeRoute>() == true
                                         val onSearch = currentDestination?.hasRoute<SearchRoute>() == true
                                         val onPlayer = currentDestination?.hasRoute<PlayerRoute>() == true
                                         val onLibrary = currentDestination?.hasRoute<LibraryRoute>() == true
+
+                                        NavigationRailItem(
+                                            selected = onHome,
+                                            onClick = {
+                                                navController.navigate(HomeRoute) {
+                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                        saveState = true
+                                                    }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (onHome) Icons.Rounded.Home else Icons.Outlined.Home,
+                                                    contentDescription = stringResource(R.string.nav_home)
+                                                )
+                                            },
+                                            label = { Text(stringResource(R.string.nav_home)) }
+                                        )
 
                                         NavigationRailItem(
                                             selected = onSearch,
@@ -605,17 +657,66 @@ fun AuraAppRoot(
                                     }
                                 }
 
+                                val backdropLayer = rememberGraphicsLayer()
+                                var navContainerRootOrigin by remember { mutableStateOf(Offset.Zero) }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .onGloballyPositioned { coords ->
+                                            navContainerRootOrigin = coords.positionInRoot()
+                                        }
+                                ) {
                                 NavHost(
                                     navController = navController,
-                                    startDestination = SearchRoute,
-                                    modifier = Modifier.weight(1f)
+                                    startDestination = HomeRoute,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(
+                                            if (showMiniPlayer && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                                Modifier.drawWithContent {
+                                                    backdropLayer.record {
+                                                        this@drawWithContent.drawContent()
+                                                    }
+                                                    drawLayer(backdropLayer)
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                 ) {
+                                    composable<HomeRoute> {
+                                        HomeScreen(
+                                            homeState = homeFeedState,
+                                            previewState = previewState,
+                                            activeDownloads = activeDownloads,
+                                            favoriteKeys = favoriteKeys,
+                                            defaultMp3Quality = settings.defaultMp3Quality,
+                                            hasMiniPlayer = showMiniPlayer,
+                                            onRefresh = { viewModel.loadHomeFeed(forceRefresh = true) },
+                                            onLoadMoreSection = viewModel::loadMoreHomeSection,
+                                            onPreviewTrack = viewModel::onHomeTrackPreviewClicked,
+                                            onDownloadMp3 = { track ->
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                }
+                                                viewModel.startSmartMp3Download(track)
+                                            },
+                                            onOpenMp4Sheet = viewModel::openMp4ResolutionSheet,
+                                            onToggleFavorite = viewModel::toggleFavoriteSearchTrack,
+                                            onAddToPlaylist = viewModel::openAddToPlaylistFromSearch,
+                                            onOpenDownloadsSheet = viewModel::openActiveDownloadsSheet,
+                                            onOpenSettings = { navController.navigate(SettingsRoute) }
+                                        )
+                                    }
+
                                     composable<SearchRoute> {
                                         SearchScreen(
                                             searchState = searchState,
+                                            homeState = homeFeedState,
                                             searchHistory = searchHistory,
                                             previewState = previewState,
-                                            downloadState = downloadState,
+                                            activeDownloads = activeDownloads,
                                             favoriteKeys = favoriteKeys,
                                             defaultMp3Quality = settings.defaultMp3Quality,
                                             hasMiniPlayer = showMiniPlayer,
@@ -627,6 +728,9 @@ fun AuraAppRoot(
                                             onClearAllHistory = { viewModel.clearAllSearchHistory(showToast = true) },
                                             onLoadMore = viewModel::loadNextPage,
                                             onPreviewClick = viewModel::onPreviewClicked,
+                                            onRefreshHomeFeed = { viewModel.loadHomeFeed(forceRefresh = true) },
+                                            onLoadMoreHomeSection = viewModel::loadMoreHomeSection,
+                                            onHomePreviewTrack = viewModel::onHomeTrackPreviewClicked,
                                             onDownloadMp3 = { track ->
                                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -636,9 +740,7 @@ fun AuraAppRoot(
                                             onOpenMp4Sheet = viewModel::openMp4ResolutionSheet,
                                             onToggleFavorite = viewModel::toggleFavoriteSearchTrack,
                                             onAddToPlaylist = viewModel::openAddToPlaylistFromSearch,
-                                            onDismissDownloadBanner = viewModel::dismissDownloadBanner,
-                                            onCancelDownload = viewModel::cancelActiveDownload,
-                                            onTryAnotherServer = viewModel::retryLastFailedDownload,
+                                            onOpenDownloadsSheet = viewModel::openActiveDownloadsSheet,
                                             onOpenSettings = { navController.navigate(SettingsRoute) }
                                         )
                                     }
@@ -647,7 +749,7 @@ fun AuraAppRoot(
                                         NowPlayingScreen(
                                             state = nowPlayingState,
                                             favoriteKeys = favoriteKeys,
-                                            onBack = { navController.popBackStack() },
+                                            onBack = minimizePlayerToTab,
                                             onTogglePlayPause = viewModel.playerController::toggleNowPlayingPlayPause,
                                             onNext = viewModel.playerController::skipToNext,
                                             onPrevious = viewModel.playerController::skipToPrevious,
@@ -657,7 +759,7 @@ fun AuraAppRoot(
                                             onToggleFavorite = viewModel::toggleFavoriteTrackRef,
                                             onAddToPlaylist = viewModel::openAddToPlaylistSheet,
                                             onOpenEqualizer = viewModel::openEqualizerSheet,
-                                            showBackButton = false,
+                                            showBackButton = true,
                                             sleepTimerState = sleepTimerState,
                                             onOpenSleepTimer = viewModel::openSleepTimerSheet,
                                             onGoToLibrary = {
@@ -747,7 +849,7 @@ fun AuraAppRoot(
                                         NowPlayingScreen(
                                             state = nowPlayingState,
                                             favoriteKeys = favoriteKeys,
-                                            onBack = { navController.popBackStack() },
+                                            onBack = minimizePlayerToTab,
                                             onTogglePlayPause = viewModel.playerController::toggleNowPlayingPlayPause,
                                             onNext = viewModel.playerController::skipToNext,
                                             onPrevious = viewModel.playerController::skipToPrevious,
@@ -787,7 +889,8 @@ fun AuraAppRoot(
                                             onClearSearchHistory = { viewModel.clearAllSearchHistory(showToast = true) },
                                             onToggleFastDownload = viewModel::updateFastDownloadEnabled,
                                             onSelectDownloadServerMode = viewModel::updateDownloadServerMode,
-                                            onToggleVolumeNormalization = viewModel::updateVolumeNormalizationEnabled
+                                            onToggleVolumeNormalization = viewModel::updateVolumeNormalizationEnabled,
+                                            onToggleDiscoveryMode = viewModel::toggleDiscoveryMode
                                         )
                                     }
 
@@ -803,7 +906,47 @@ fun AuraAppRoot(
                                         )
                                     }
                                 }
+
+                                // Ekran içeriğinin üzerinde siyah kutu olmadan yüzen tam şeffaf Mini Oynatıcı katmanı
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                ) {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showMiniPlayer,
+                                        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                                        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        FloatingMiniPlayerBar(
+                                            state = nowPlayingState,
+                                            onTogglePlayPause = viewModel.playerController::toggleNowPlayingPlayPause,
+                                            onNext = viewModel.playerController::skipToNext,
+                                            onOpenNowPlaying = {
+                                                navController.navigate(NowPlayingRoute) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onClose = viewModel::stopAndClearPlayback,
+                                            backdropLayer = backdropLayer,
+                                            backdropRootOrigin = navContainerRootOrigin
+                                        )
+                                    }
+                                }
+                                }
                             }
+                        }
+
+                        // Aktif Çoklu İndirmeler Alt Sayfası
+                        if (sheetsState.showActiveDownloadsSheet) {
+                            ActiveDownloadsBottomSheet(
+                                tasks = activeDownloads,
+                                onDismiss = viewModel::dismissActiveDownloadsSheet,
+                                onCancelTask = viewModel::cancelDownloadTask,
+                                onRetryTask = viewModel::retryDownloadTask,
+                                onDismissTask = viewModel::dismissDownloadTask
+                            )
                         }
 
                         // MP4 Video Çözünürlük Seçim Alt Sayfası
