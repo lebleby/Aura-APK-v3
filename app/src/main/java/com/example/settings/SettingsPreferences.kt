@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.AuraThemeType
+import com.example.data.DownloadServerMode
 import com.example.data.LibrarySortOption
 import com.example.data.Mp3Quality
 import com.example.data.SearchHistoryHelper
@@ -39,9 +40,11 @@ data class AuraSettingsState(
     val librarySortOption: LibrarySortOption = LibrarySortOption.DATE_NEWEST,
     val onboardingCompleted: Boolean = false,
     val fastDownloadEnabled: Boolean = true,
+    val downloadServerMode: DownloadServerMode = DownloadServerMode.AUTO,
     val eqEnabled: Boolean = false,
     val eqPresetIndex: Int = 0,
-    val eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0)
+    val eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0),
+    val volumeNormalizationEnabled: Boolean = false
 )
 
 /**
@@ -60,9 +63,11 @@ class SettingsPreferences(private val context: Context) {
         private val KEY_LIBRARY_SORT = stringPreferencesKey("library_sort_option")
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         private val KEY_FAST_DOWNLOAD = booleanPreferencesKey("fast_download_enabled")
+        private val KEY_DOWNLOAD_SERVER = stringPreferencesKey("download_server_mode")
         private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         private val KEY_EQ_PRESET_INDEX = intPreferencesKey("eq_preset_index")
         private val KEY_EQ_BAND_LEVELS = stringPreferencesKey("eq_band_levels_json")
+        private val KEY_VOLUME_NORMALIZATION = booleanPreferencesKey("volume_normalization_enabled")
 
         val SUPPORTED_LANGUAGES = listOf("tr", "en", "es", "ar", "ru")
         private val json = Json { ignoreUnknownKeys = true }
@@ -80,6 +85,7 @@ class SettingsPreferences(private val context: Context) {
             .getOrDefault(AuraThemeType.AURORA)
         val schemeName = prefs[KEY_URI_SCHEME] ?: UriSchemeMode.CONTENT.name
         val sortName = prefs[KEY_LIBRARY_SORT] ?: LibrarySortOption.DATE_NEWEST.name
+        val serverName = prefs[KEY_DOWNLOAD_SERVER] ?: DownloadServerMode.AUTO.name
         val eqBands = prefs[KEY_EQ_BAND_LEVELS]?.let { raw ->
             runCatching { json.decodeFromString<List<Int>>(raw) }.getOrNull()
         }?.takeIf { it.size == 5 } ?: listOf(0, 0, 0, 0, 0)
@@ -95,9 +101,12 @@ class SettingsPreferences(private val context: Context) {
                 .getOrDefault(LibrarySortOption.DATE_NEWEST),
             onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
             fastDownloadEnabled = prefs[KEY_FAST_DOWNLOAD] ?: true,
+            downloadServerMode = runCatching { DownloadServerMode.valueOf(serverName) }
+                .getOrDefault(DownloadServerMode.AUTO),
             eqEnabled = prefs[KEY_EQ_ENABLED] ?: false,
             eqPresetIndex = prefs[KEY_EQ_PRESET_INDEX] ?: 0,
-            eqBandLevelsMb = eqBands
+            eqBandLevelsMb = eqBands,
+            volumeNormalizationEnabled = prefs[KEY_VOLUME_NORMALIZATION] ?: false
         )
     }
 
@@ -271,6 +280,15 @@ class SettingsPreferences(private val context: Context) {
     }
 
     /**
+     * İndirme sunucusu tercihini (Otomatik, Doğrudan YouTube, Piped/Invidious) kaydeder.
+     */
+    suspend fun setDownloadServerMode(mode: DownloadServerMode) {
+        context.auraDataStore.edit { prefs ->
+            prefs[KEY_DOWNLOAD_SERVER] = mode.name
+        }
+    }
+
+    /**
      * Ekolayzır açık/kapalı, ön ayar indeksi ve 5 bant seviyesini kaydeder.
      */
     suspend fun setEqualizerState(enabled: Boolean, presetIndex: Int, bandLevelsMb: List<Int>) {
@@ -278,6 +296,15 @@ class SettingsPreferences(private val context: Context) {
             prefs[KEY_EQ_ENABLED] = enabled
             prefs[KEY_EQ_PRESET_INDEX] = presetIndex
             prefs[KEY_EQ_BAND_LEVELS] = json.encodeToString(bandLevelsMb)
+        }
+    }
+
+    /**
+     * LoudnessEnhancer tabanlı ses seviyesi eşitleme tercihini DataStore'a kaydeder.
+     */
+    suspend fun setVolumeNormalizationEnabled(enabled: Boolean) {
+        context.auraDataStore.edit { prefs ->
+            prefs[KEY_VOLUME_NORMALIZATION] = enabled
         }
     }
 }

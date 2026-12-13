@@ -30,6 +30,15 @@ enum class UriSchemeMode {
 }
 
 /**
+ * Akış çözümlemede kullanılacak sunucu önceliği.
+ */
+enum class DownloadServerMode {
+    AUTO,
+    DIRECT_YOUTUBE,
+    PROXY_FALLBACK
+}
+
+/**
  * İndirilen medyanın türünü belirtir.
  */
 enum class MediaType {
@@ -241,7 +250,8 @@ data class DirectAudioStream(
     val url: String,
     val averageBitrateKbps: Int,
     val fileExtension: String,
-    val mimeType: String
+    val mimeType: String,
+    val isProxyStream: Boolean = false
 )
 
 /**
@@ -252,7 +262,8 @@ data class VideoResolutionOption(
     val heightPx: Int,
     val url: String,
     val fileExtension: String,
-    val mimeType: String
+    val mimeType: String,
+    val isProxyStream: Boolean = false
 )
 
 /**
@@ -260,10 +271,28 @@ data class VideoResolutionOption(
  */
 sealed class DownloadProgressState {
     data object Idle : DownloadProgressState()
-    data class Preparing(val title: String) : DownloadProgressState()
-    data class Downloading(val title: String, val progressPercent: Int, val speedText: String? = null) : DownloadProgressState()
-    data class Converting(val title: String, val bitrateKbps: Int) : DownloadProgressState()
-    data class Completed(val title: String, val warningMessage: String? = null) : DownloadProgressState()
+    data class Preparing(
+        val title: String,
+        val qualityNote: String? = null,
+        val serverStatusText: String? = null
+    ) : DownloadProgressState()
+    data class Downloading(
+        val title: String,
+        val progressPercent: Int,
+        val speedText: String? = null,
+        val qualityNote: String? = null,
+        val serverStatusText: String? = null
+    ) : DownloadProgressState()
+    data class Converting(
+        val title: String,
+        val bitrateKbps: Int,
+        val qualityNote: String? = null
+    ) : DownloadProgressState()
+    data class Completed(
+        val title: String,
+        val warningMessage: String? = null,
+        val qualityNote: String? = null
+    ) : DownloadProgressState()
     data class Failed(val title: String, val errorMessage: String) : DownloadProgressState()
 }
 
@@ -281,7 +310,9 @@ data class DownloadedMediaItem(
     val contentUri: Uri?,
     val fileUri: Uri?,
     val rmsAmplitude: Double? = null,
-    val lastModifiedMs: Long = 0L
+    val lastModifiedMs: Long = 0L,
+    val artistName: String? = null,
+    val artworkUri: String? = null
 )
 
 /**
@@ -337,8 +368,8 @@ fun DownloadedMediaItem.toTrackRef(defaultChannel: String): AuraTrackRef {
     return AuraTrackRef(
         key = filePath.ifBlank { id },
         title = cleanTitle,
-        channelName = defaultChannel,
-        thumbnailUrl = "",
+        channelName = artistName?.takeIf { it.isNotBlank() } ?: defaultChannel,
+        thumbnailUrl = artworkUri.orEmpty(),
         durationMs = durationMs,
         videoWatchUrl = null,
         localFilePath = filePath.ifBlank { null },

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12 öncesi cihazlarda basit açılış aktivitesini etkinleştirir -->
+    <bool name="is_legacy_splash_enabled">true</bool>
+    <bool name="is_modern_launcher_enabled">false</bool>
+</resources>

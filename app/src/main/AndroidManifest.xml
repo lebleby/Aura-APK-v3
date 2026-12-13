@@ -7,9 +7,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
+        android:maxSdkVersion="32" />
 
     <queries>
         <provider android:authorities="androidx.car.app.connection" />
@@ -23,6 +27,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
+        android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Aura"
@@ -34,6 +39,22 @@
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Aura.Starting">
+            <!-- Hızlı Ayarlar (Quick Settings) düğmesine uzun basıldığında uygulamayı açar -->
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <!-- Android 12+ cihazlarda doğrudan sistem SplashScreen API ile MainActivity başlatıcısı -->
+        <activity-alias
+            android:name=".ModernLauncherAlias"
+            android:enabled="@bool/is_modern_launcher_enabled"
+            android:exported="true"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
@@ -43,7 +64,30 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
-        </activity>
+        </activity-alias>
+
+        <!-- Android 12 öncesi cihazlar için basit açılış aktivitesi -->
+        <activity
+            android:name=".SplashActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@style/Theme.Aura.DarkWindow" />
+
+        <activity-alias
+            android:name=".LegacyLauncherAlias"
+            android:enabled="@bool/is_legacy_splash_enabled"
+            android:exported="true"
+            android:targetActivity=".SplashActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
 
         <service
             android:name=".player.AuraPlaybackService"
@@ -53,6 +97,30 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- Hızlı Erişim (Quick Settings) "Aura" Oynat/Duraklat Butonu -->
+        <service
+            android:name=".tile.AuraQuickSettingsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_monochrome"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- Ekran kilitliyken dahi çalışan Uyku Zamanlayıcısı alıcısı -->
+        <receiver
+            android:name=".player.SleepTimerAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.player.ACTION_SLEEP_TIMER_EXPIRED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".widget.AuraWidgetProvider"

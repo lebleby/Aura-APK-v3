@@ -4,14 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Keskin, belirgin Aura halkası -->
+    <!-- Tek renkli uyarlanabilir Aura dalga formu -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,23 A31,31 0 1,1 53.9,23 Z"
-        android:strokeWidth="4.6"
-        android:strokeColor="#FFFFFF" />
-    <!-- Kalın ve kıvrımlı lüks nota silüeti -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M52,33 L58.5,33 C64.5,37.2 68.5,43.2 67.5,50 C65.2,46.2 61.8,43.8 58.5,43.2 L58.5,62.5 C58.5,68.6 53.3,73.5 47,73.5 C40.7,73.5 35.5,68.6 35.5,62.5 C35.5,56.4 40.7,51.5 47,51.5 C49.1,51.5 51,52.1 52,53.1 L52,33 Z" />
+        android:pathData="M24,60 C26.5,60 28,47 31.5,47 C35,47 36,73 39.5,73 C44,73 48,35 54,35 C60,35 64,73 68.5,73 C72,73 73,47 76.5,47 C80,47 81.5,60 84,60"
+        android:strokeWidth="6.0"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

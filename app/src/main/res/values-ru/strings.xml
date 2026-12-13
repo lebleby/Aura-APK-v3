@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Aura</string>
     <string name="nav_search">Поиск</string>
-    <string name="nav_player">Плеер</string>
+    <string name="nav_player">Сейчас</string>
     <string name="nav_library">Библиотека</string>
     <string name="nav_settings">Настройки</string>
     <string name="search_hint">Поиск песен, исполнителей, видео…</string>
@@ -88,7 +88,7 @@
     <string name="settings_section_debug_info">Отладочная информация</string>
     <string name="settings_debug_last_error_label">Последняя ошибка извлечения потока</string>
     <string name="settings_debug_no_error">Ошибок пока не зафиксировано</string>
-    <string name="settings_debug_ip_note">HTTP 403 = IP заблокирован YouTube. Попробуйте другую сеть или VPN.</string>
+    <string name="settings_debug_ip_note">HTTP 403 = IP заблокирован YouTube. Попробуйте другую сеть.</string>
     <string name="settings_section_about">О приложении</string>
     <string name="settings_version">Версия 1.0.0</string>
     <string name="settings_about_desc">Aura — музыкальный и видео-клиент в стиле Material 3 на базе NewPipeExtractor, LAME MP3 и Media3 ExoPlayer.</string>
@@ -182,4 +182,22 @@
     <string name="player_empty_subtitle">Найдите песни или выберите трек из библиотеки, чтобы начать слушать.</string>
     <string name="player_go_to_library">Перейти в библиотеку</string>
     <string name="mini_player_close">Закрыть плеер</string>
+    <string name="splash_from_lebleby">from Lebleby</string>
+    <string name="settings_copyright">from Lebleby © 2026</string>
+    <string name="settings_rate_app">Оценить приложение ⭐</string>
+    <string name="smart_mp3_quality_badge">MP3 · %1$d kbps</string>
+    <string name="smart_mp3_auto_adjusted">%1$d kbps (Макс. доступное)</string>
+    <string name="sleep_timer_title">Таймер сна</string>
+    <string name="sleep_timer_subtitle">Воспроизведение остановится по истечении времени</string>
+    <string name="sleep_timer_15m">15 мин</string>
+    <string name="sleep_timer_30m">30 мин</string>
+    <string name="sleep_timer_1h">1 час</string>
+    <string name="sleep_timer_2h">2 часа</string>
+    <string name="sleep_timer_off">Выключить</string>
+    <string name="sleep_timer_finished">Таймер сна завершён.</string>
+    <string name="settings_volume_normalization">Выравнивание громкости</string>
+    <string name="settings_volume_normalization_desc">Выравнивает громкость между треками с помощью LoudnessEnhancer</string>
+    <string name="qs_tile_playing">Играет</string>
+    <string name="qs_tile_paused">Пауза</string>
+    <string name="download_piped_fallback_status">Загрузка с сервера Piped...</string>
 </resources>

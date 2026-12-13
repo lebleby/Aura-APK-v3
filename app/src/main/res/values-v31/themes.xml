@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Android 12+ (API 31+) sistem açılış ekranı: yeni altın dalga vektör ikonu, derin siyah arka plan ve alt imza -->
+    <style name="Theme.Aura.Starting" parent="Theme.SplashScreen.IconBackground">
+        <item name="windowSplashScreenBackground">@color/aura_splash_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/aura_splash_bg</item>
+        <item name="postSplashScreenTheme">@style/Theme.Aura</item>
+        <item name="android:windowSplashScreenBackground">@color/aura_splash_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/aura_splash_bg</item>
+        <item name="android:windowSplashScreenBrandingImage">@drawable/img_branding_lebleby</item>
+    </style>
+
+</resources>

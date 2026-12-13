@@ -95,15 +95,27 @@ class MediaDownloadManager(
         track: YouTubeTrackResult,
         quality: Mp3Quality,
         fastDownload: Boolean = true,
-        reuseStreamUrl: String? = null
+        reuseStreamUrl: String? = null,
+        serverMode: DownloadServerMode = DownloadServerMode.AUTO
     ): DownloadProgressState = withContext(Dispatchers.IO) {
         val safeTitle = sanitizeFileName(track.title)
-        _downloadState.value = DownloadProgressState.Preparing(track.title)
+        val initialQualityNote = context.getString(R.string.smart_mp3_quality_badge, quality.kbps)
+        val pipedStatusText = context.getString(R.string.download_piped_fallback_status)
+        var activeServerStatus: String? = if (serverMode == DownloadServerMode.PROXY_FALLBACK) {
+            pipedStatusText
+        } else {
+            null
+        }
+        _downloadState.value = DownloadProgressState.Preparing(
+            title = track.title,
+            qualityNote = initialQualityNote,
+            serverStatusText = activeServerStatus
+        )
         showProgressNotification(
             title = track.title,
             progress = 0,
             indeterminate = true,
-            statusText = context.getString(R.string.download_starting)
+            statusText = activeServerStatus ?: context.getString(R.string.download_starting)
         )
 
         val tempDir = File(context.cacheDir, "aura_dl_tmp").apply { mkdirs() }
@@ -111,7 +123,22 @@ class MediaDownloadManager(
         var tempMp3File: File? = null
 
         try {
-            val directStream = if (!reuseStreamUrl.isNullOrBlank()) {
+            val notifyPipedFallback: (String) -> Unit = {
+                activeServerStatus = pipedStatusText
+                _downloadState.value = DownloadProgressState.Preparing(
+                    title = track.title,
+                    qualityNote = initialQualityNote,
+                    serverStatusText = pipedStatusText
+                )
+                showProgressNotification(
+                    title = track.title,
+                    progress = 0,
+                    indeterminate = true,
+                    statusText = pipedStatusText
+                )
+            }
+
+            var directStream = if (serverMode != DownloadServerMode.PROXY_FALLBACK && !reuseStreamUrl.isNullOrBlank()) {
                 Log.i(TAG, "Önizleme ses akışı indirme için yeniden kullanılıyor: ${reuseStreamUrl.take(100)}")
                 val stream = DirectAudioStream(
                     url = reuseStreamUrl,
@@ -125,13 +152,40 @@ class MediaDownloadManager(
                 youTubeRepository.extractDirectAudioStream(
                     videoWatchUrl = track.videoWatchUrl,
                     targetBitrateKbps = quality.kbps,
-                    fastMode = fastDownload
+                    fastMode = fastDownload,
+                    serverMode = serverMode,
+                    onProxyFallback = notifyPipedFallback
                 )
+            }
+            if (directStream.isProxyStream) {
+                activeServerStatus = pipedStatusText
+            }
+
+            // Akışın kaynak bit hızı hedef MP3 kalitesinden belirgin şekilde düşükse mevcut en yüksek uyumlu kaliteyi seç
+            val sourceKbps = directStream.averageBitrateKbps
+            val smartInitialQuality = if (sourceKbps > 0 && sourceKbps < quality.kbps) {
+                Mp3Quality.entries.filter { it.kbps <= quality.kbps }
+                    .sortedByDescending { it.kbps }
+                    .firstOrNull { it.kbps <= sourceKbps || it == Mp3Quality.Q128 }
+                    ?: quality
+            } else {
+                quality
+            }
+            var activeQualityNote = if (smartInitialQuality != quality) {
+                context.getString(R.string.smart_mp3_auto_adjusted, smartInitialQuality.kbps)
+            } else {
+                initialQualityNote
             }
 
             tempSourceFile = File(tempDir, "${safeTitle}_${System.currentTimeMillis()}.${directStream.fileExtension}")
-            downloadUrlToFile(directStream.url, tempSourceFile) { percent, speedText ->
-                _downloadState.value = DownloadProgressState.Downloading(track.title, percent, speedText)
+            val progressCallback: (Int, String) -> Unit = { percent, speedText ->
+                _downloadState.value = DownloadProgressState.Downloading(
+                    title = track.title,
+                    progressPercent = percent,
+                    speedText = speedText,
+                    qualityNote = activeQualityNote,
+                    serverStatusText = activeServerStatus
+                )
                 val statusText = if (speedText.isNotBlank()) {
                     context.getString(R.string.download_song_downloading) + " (%$percent · $speedText)"
                 } else {
@@ -144,30 +198,94 @@ class MediaDownloadManager(
                     statusText = statusText
                 )
             }
+            try {
+                downloadUrlToFile(directStream.url, tempSourceFile, progressCallback)
+            } catch (dlError: Exception) {
+                val msg = dlError.message.orEmpty()
+                val isBlocked = msg.contains("403") || msg.contains("Forbidden", ignoreCase = true)
+                if (isBlocked && serverMode == DownloadServerMode.AUTO) {
+                    Log.w(TAG, "Doğrudan akış indirmede 403 verdi; Piped/Invidious ile yeniden deneniyor...")
+                    YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
+                    runCatching { tempSourceFile?.delete() }
+                    activeServerStatus = pipedStatusText
+                    _downloadState.value = DownloadProgressState.Preparing(
+                        title = track.title,
+                        qualityNote = activeQualityNote,
+                        serverStatusText = pipedStatusText
+                    )
+                    showProgressNotification(
+                        title = track.title,
+                        progress = 0,
+                        indeterminate = true,
+                        statusText = pipedStatusText
+                    )
+                    directStream = youTubeRepository.extractDirectAudioStream(
+                        videoWatchUrl = track.videoWatchUrl,
+                        targetBitrateKbps = quality.kbps,
+                        fastMode = false,
+                        serverMode = DownloadServerMode.PROXY_FALLBACK,
+                        onProxyFallback = notifyPipedFallback
+                    )
+                    tempSourceFile = File(tempDir, "${safeTitle}_${System.currentTimeMillis()}.${directStream.fileExtension}")
+                    downloadUrlToFile(directStream.url, tempSourceFile, progressCallback)
+                } else {
+                    throw dlError
+                }
+            }
 
-            _downloadState.value = DownloadProgressState.Converting(track.title, quality.kbps)
-            showProgressNotification(
-                title = track.title,
-                progress = 100,
-                indeterminate = true,
-                statusText = context.getString(R.string.download_converting, quality.kbps)
-            )
+            // İstenen kalite LAME ile kodlanamazsa otomatik olarak mevcut en yüksek yedek bit hızını dene
+            val candidateQualities = buildList {
+                add(smartInitialQuality)
+                Mp3Quality.entries
+                    .filter { it.kbps < smartInitialQuality.kbps }
+                    .sortedByDescending { it.kbps }
+                    .forEach { add(it) }
+            }.distinct()
 
+            var resolvedQuality = smartInitialQuality
+            var mp3SizeValid = false
+            var rmsAmplitude = 0.0
             tempMp3File = File(tempDir, "$safeTitle.mp3")
-            val lameSuccess = LameMp3Encoder.convertToMp3(
-                inputFile = tempSourceFile,
-                outputMp3File = tempMp3File,
-                targetBitrateKbps = quality.kbps
-            )
 
-            val mp3SizeValid = lameSuccess && tempMp3File.exists() && tempMp3File.length() > 0L
-            val rmsAmplitude = if (mp3SizeValid) {
-                AudioRmsAnalyzer.calculateFirst5SecondsRms(
-                    context = context,
-                    filePath = tempMp3File.absolutePath
+            for (candidateQuality in candidateQualities) {
+                activeQualityNote = if (candidateQuality != quality) {
+                    context.getString(R.string.smart_mp3_auto_adjusted, candidateQuality.kbps)
+                } else {
+                    context.getString(R.string.smart_mp3_quality_badge, candidateQuality.kbps)
+                }
+                _downloadState.value = DownloadProgressState.Converting(
+                    title = track.title,
+                    bitrateKbps = candidateQuality.kbps,
+                    qualityNote = activeQualityNote
                 )
-            } else {
-                0.0
+                showProgressNotification(
+                    title = track.title,
+                    progress = 100,
+                    indeterminate = true,
+                    statusText = context.getString(R.string.download_converting, candidateQuality.kbps)
+                )
+
+                runCatching { tempMp3File.delete() }
+                val lameSuccess = LameMp3Encoder.convertToMp3(
+                    inputFile = tempSourceFile,
+                    outputMp3File = tempMp3File,
+                    targetBitrateKbps = candidateQuality.kbps
+                )
+                val sizeOk = lameSuccess && tempMp3File.exists() && tempMp3File.length() > 0L
+                val rms = if (sizeOk) {
+                    AudioRmsAnalyzer.calculateFirst5SecondsRms(
+                        context = context,
+                        filePath = tempMp3File.absolutePath
+                    )
+                } else {
+                    0.0
+                }
+                if (sizeOk && rms >= SILENT_RMS_THRESHOLD) {
+                    resolvedQuality = candidateQuality
+                    mp3SizeValid = true
+                    rmsAmplitude = rms
+                    break
+                }
             }
 
             val finalFile: File
@@ -181,6 +299,11 @@ class MediaDownloadManager(
                 finalName = "$safeTitle.mp3"
                 finalMime = "audio/mpeg"
                 finalRms = rmsAmplitude
+                activeQualityNote = if (resolvedQuality != quality) {
+                    context.getString(R.string.smart_mp3_auto_adjusted, resolvedQuality.kbps)
+                } else {
+                    context.getString(R.string.smart_mp3_quality_badge, resolvedQuality.kbps)
+                }
             } else {
                 // LAME başarısız veya ses sessiz görünüyorsa orijinal .m4a/.webm dosyasını koru
                 Log.e(TAG, "MP3 appears silent — LAME may have failed")
@@ -195,30 +318,44 @@ class MediaDownloadManager(
             }
 
             val savedPath = persistAudioToMusicAura(finalFile, finalName, finalMime)
+            val baseName = File(savedPath ?: finalName).nameWithoutExtension
+            downloadAlbumArtJpg(
+                thumbnailUrl = track.thumbnailUrl,
+                baseFileName = baseName,
+                publicSiblingDir = savedPath?.let { File(it).parentFile }
+            )
             if (savedPath != null) {
                 libraryRepository.cacheRmsAmplitude(savedPath, finalRms)
             }
             libraryRepository.cacheRmsAmplitude(finalName, finalRms)
 
             showCompletedNotification(finalName)
-            val result = DownloadProgressState.Completed(track.title, warningMsg)
+            val result = DownloadProgressState.Completed(
+                title = track.title,
+                warningMessage = warningMsg,
+                qualityNote = activeQualityNote
+            )
             _downloadState.value = result
             result
         } catch (e: Exception) {
             val rawMessage = e.localizedMessage ?: e.message ?: "Error"
-            val is403 = rawMessage.contains("403", ignoreCase = true) ||
+            val folderError = context.getString(R.string.download_folder_creation_failed)
+            val isFolderError = rawMessage.contains("klasörü oluşturulamadı", ignoreCase = true)
+            val is403 = !isFolderError && (
+                    rawMessage.contains("403", ignoreCase = true) ||
                     rawMessage.contains("Forbidden", ignoreCase = true) ||
                     rawMessage.contains("IP") ||
                     rawMessage == YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE
+                )
             if (is403) {
                 Log.w(TAG, "MP3 indirme IP engeli: $rawMessage")
             } else {
                 Log.e(TAG, "MP3 indirme hatası: $rawMessage", e)
             }
-            val errorText = if (is403) {
-                YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE
-            } else {
-                context.getString(R.string.download_failed, rawMessage)
+            val errorText = when {
+                isFolderError -> folderError
+                is403 -> YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE
+                else -> context.getString(R.string.download_failed, rawMessage)
             }
             showFailedNotification(track.title, errorText)
             val failed = DownloadProgressState.Failed(track.title, errorText)
@@ -236,27 +373,72 @@ class MediaDownloadManager(
     suspend fun downloadVideoAsMp4(
         track: YouTubeTrackResult,
         option: VideoResolutionOption,
-        fastDownload: Boolean = true
+        fastDownload: Boolean = true,
+        serverMode: DownloadServerMode = DownloadServerMode.AUTO,
+        forceProxyResolve: Boolean = false
     ): DownloadProgressState = withContext(Dispatchers.IO) {
         val safeTitle = sanitizeFileName(track.title)
-        _downloadState.value = DownloadProgressState.Preparing(track.title)
+        val pipedStatusText = context.getString(R.string.download_piped_fallback_status)
+        var activeServerStatus: String? = if (
+            forceProxyResolve ||
+            serverMode == DownloadServerMode.PROXY_FALLBACK ||
+            option.isProxyStream
+        ) {
+            pipedStatusText
+        } else {
+            null
+        }
+        _downloadState.value = DownloadProgressState.Preparing(
+            title = track.title,
+            serverStatusText = activeServerStatus
+        )
         showProgressNotification(
             title = track.title,
             progress = 0,
             indeterminate = true,
-            statusText = context.getString(R.string.download_starting)
+            statusText = activeServerStatus ?: context.getString(R.string.download_starting)
         )
 
         val tempDir = File(context.cacheDir, "aura_dl_tmp").apply { mkdirs() }
-        val tempVideo = File(tempDir, "${safeTitle}_${option.resolutionLabel}.${option.fileExtension}")
+        var activeOption = option
+        var tempVideo = File(tempDir, "${safeTitle}_${activeOption.resolutionLabel}.${activeOption.fileExtension}")
 
         try {
-            downloadUrlToFile(option.url, tempVideo) { percent, speedText ->
-                _downloadState.value = DownloadProgressState.Downloading(track.title, percent, speedText)
+            if (forceProxyResolve || serverMode == DownloadServerMode.PROXY_FALLBACK) {
+                activeServerStatus = pipedStatusText
+                _downloadState.value = DownloadProgressState.Preparing(
+                    title = track.title,
+                    serverStatusText = pipedStatusText
+                )
+                val proxyOptions = youTubeRepository.extractAvailableVideoStreams(
+                    videoWatchUrl = track.videoWatchUrl,
+                    fastMode = false,
+                    serverMode = DownloadServerMode.PROXY_FALLBACK,
+                    onProxyFallback = {
+                        activeServerStatus = pipedStatusText
+                        _downloadState.value = DownloadProgressState.Preparing(
+                            title = track.title,
+                            serverStatusText = pipedStatusText
+                        )
+                    }
+                )
+                activeOption = proxyOptions.firstOrNull { it.heightPx == option.heightPx }
+                    ?: proxyOptions.firstOrNull()
+                    ?: throw IllegalStateException(YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE)
+                tempVideo = File(tempDir, "${safeTitle}_${activeOption.resolutionLabel}.${activeOption.fileExtension}")
+            }
+
+            val videoProgressCallback: (Int, String) -> Unit = { percent, speedText ->
+                _downloadState.value = DownloadProgressState.Downloading(
+                    title = track.title,
+                    progressPercent = percent,
+                    speedText = speedText,
+                    serverStatusText = activeServerStatus
+                )
                 val statusText = if (speedText.isNotBlank()) {
-                    "${option.resolutionLabel} (%$percent · $speedText)"
+                    "${activeOption.resolutionLabel} (%$percent · $speedText)"
                 } else {
-                    "${option.resolutionLabel} (%$percent)"
+                    "${activeOption.resolutionLabel} (%$percent)"
                 }
                 showProgressNotification(
                     title = track.title,
@@ -265,13 +447,53 @@ class MediaDownloadManager(
                     statusText = statusText
                 )
             }
+            try {
+                downloadUrlToFile(activeOption.url, tempVideo, videoProgressCallback)
+            } catch (dlError: Exception) {
+                val msg = dlError.message.orEmpty()
+                val isBlocked = msg.contains("403") || msg.contains("Forbidden", ignoreCase = true)
+                if (isBlocked && serverMode == DownloadServerMode.AUTO) {
+                    Log.w(TAG, "Video indirmede 403 verdi; Piped/Invidious ile yeniden deneniyor...")
+                    YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
+                    runCatching { tempVideo.delete() }
+                    activeServerStatus = pipedStatusText
+                    _downloadState.value = DownloadProgressState.Preparing(
+                        title = track.title,
+                        serverStatusText = pipedStatusText
+                    )
+                    showProgressNotification(
+                        title = track.title,
+                        progress = 0,
+                        indeterminate = true,
+                        statusText = pipedStatusText
+                    )
+                    val proxyOptions = youTubeRepository.extractAvailableVideoStreams(
+                        videoWatchUrl = track.videoWatchUrl,
+                        fastMode = false,
+                        serverMode = DownloadServerMode.PROXY_FALLBACK
+                    )
+                    activeOption = proxyOptions.firstOrNull { it.heightPx == option.heightPx }
+                        ?: proxyOptions.firstOrNull()
+                        ?: throw dlError
+                    tempVideo = File(tempDir, "${safeTitle}_${activeOption.resolutionLabel}.${activeOption.fileExtension}")
+                    downloadUrlToFile(activeOption.url, tempVideo, videoProgressCallback)
+                } else {
+                    throw dlError
+                }
+            }
 
             if (!tempVideo.exists() || tempVideo.length() == 0L) {
                 throw IllegalStateException("Boş video dosyası indirildi.")
             }
 
-            val finalName = "${safeTitle}_${option.resolutionLabel}.${option.fileExtension}"
-            persistVideoToMoviesAura(tempVideo, finalName, option.mimeType)
+            val finalName = "${safeTitle}_${activeOption.resolutionLabel}.${activeOption.fileExtension}"
+            val savedPath = persistVideoToMoviesAura(tempVideo, finalName, activeOption.mimeType)
+            val baseName = File(savedPath ?: finalName).nameWithoutExtension
+            downloadAlbumArtJpg(
+                thumbnailUrl = track.thumbnailUrl,
+                baseFileName = baseName,
+                publicSiblingDir = savedPath?.let { File(it).parentFile }
+            )
 
             showCompletedNotification(finalName)
             val result = DownloadProgressState.Completed(track.title)
@@ -280,14 +502,18 @@ class MediaDownloadManager(
         } catch (e: Exception) {
             Log.e(TAG, "MP4 indirme hatası: ${e.message}", e)
             val rawMessage = e.localizedMessage ?: e.message ?: "Error"
-            val is403 = rawMessage.contains("403", ignoreCase = true) ||
+            val folderError = context.getString(R.string.download_folder_creation_failed)
+            val isFolderError = rawMessage.contains("klasörü oluşturulamadı", ignoreCase = true)
+            val is403 = !isFolderError && (
+                    rawMessage.contains("403", ignoreCase = true) ||
                     rawMessage.contains("Forbidden", ignoreCase = true) ||
                     rawMessage.contains("IP") ||
                     rawMessage == YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE
-            val errorText = if (is403) {
-                YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE
-            } else {
-                context.getString(R.string.download_failed, rawMessage)
+                )
+            val errorText = when {
+                isFolderError -> folderError
+                is403 -> YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE
+                else -> context.getString(R.string.download_failed, rawMessage)
             }
             showFailedNotification(track.title, errorText)
             val failed = DownloadProgressState.Failed(track.title, errorText)
@@ -542,7 +768,50 @@ class MediaDownloadManager(
     }
 
     /**
-     * Ses dosyasını Music/Aura klasörüne kaydeder ve MediaScannerConnection.scanFile() çağırır.
+     * YouTube video küçük resmini [baseFileName].jpg olarak yerel albüm kapağı deposuna (ve mümkünse yan klasöre) indirir.
+     */
+    private fun downloadAlbumArtJpg(
+        thumbnailUrl: String,
+        baseFileName: String,
+        publicSiblingDir: File?
+    ) {
+        if (thumbnailUrl.isBlank() || baseFileName.isBlank()) return
+        runCatching {
+            val req = Request.Builder()
+                .url(thumbnailUrl)
+                .header("User-Agent", AuraHttpClientProvider.USER_AGENT)
+                .build()
+            AuraHttpClientProvider.mediaStreamClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return
+                val bytes = resp.body?.bytes() ?: return
+                if (bytes.isEmpty()) return
+
+                val artDir = File(context.filesDir, "aura_artwork").apply { mkdirs() }
+                val localArtFile = File(artDir, "$baseFileName.jpg")
+                FileOutputStream(localArtFile).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+
+                // İzin varsa doğrudan ses dosyasının yanına da [filename].jpg olarak kopyala
+                if (publicSiblingDir != null && (publicSiblingDir.exists() || publicSiblingDir.mkdirs())) {
+                    runCatching {
+                        val siblingFile = File(publicSiblingDir, "$baseFileName.jpg")
+                        FileOutputStream(siblingFile).use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
+                    }
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Albüm kapağı indirilemedi ($baseFileName): ${err.message}")
+        }
+    }
+
+    /**
+     * Ses dosyasını herkese açık Music/Aura klasörüne kaydeder (uygulama silinse bile korunur)
+     * ve diğer müzik çalarların görebilmesi için MediaScannerConnection.scanFile() çağırır.
      */
     private fun persistAudioToMusicAura(
         sourceFile: File,
@@ -558,38 +827,58 @@ class MediaDownloadManager(
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            val uri = runCatching {
+                resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            }.getOrNull()
             if (uri != null) {
-                resolver.openOutputStream(uri)?.use { out ->
-                    sourceFile.inputStream().use { it.copyTo(out) }
-                }
-                values.clear()
-                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                val copied = runCatching {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        sourceFile.inputStream().use { it.copyTo(out) }
+                    } != null
+                }.getOrDefault(false)
+                if (copied) {
+                    values.clear()
+                    values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
 
-                val filePath = resolvePathFromMediaStore(uri)
-                if (!filePath.isNullOrBlank()) {
-                    MediaScannerConnection.scanFile(context, arrayOf(filePath), arrayOf(mimeType), null)
-                    return filePath
+                    val resolvedPath = resolvePathFromMediaStore(uri)
+                        ?: File(
+                            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aura"),
+                            fileName
+                        ).absolutePath
+                    MediaScannerConnection.scanFile(context, arrayOf(resolvedPath), arrayOf(mimeType), null)
+                    return resolvedPath
+                } else {
+                    runCatching { resolver.delete(uri, null, null) }
                 }
             }
         }
 
-        // Eski Android sürümleri veya yedek doğrudan dosya kaydı
+        // Herkese açık Music/Aura klasörünü oluştur ve doğrudan kaydet (özel dizine asla düşmez)
         val targetDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
             "Aura"
-        ).takeIf { it.exists() || it.mkdirs() }
-            ?: File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "Aura").apply { mkdirs() }
+        )
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            throw IllegalStateException(context.getString(R.string.download_folder_creation_failed))
+        }
+        if (!targetDir.canWrite()) {
+            throw IllegalStateException(context.getString(R.string.download_folder_creation_failed))
+        }
 
         val destFile = resolveUniqueFile(targetDir, fileName)
-        sourceFile.copyTo(destFile, overwrite = true)
+        try {
+            sourceFile.copyTo(destFile, overwrite = true)
+        } catch (e: Exception) {
+            throw IllegalStateException(context.getString(R.string.download_folder_creation_failed), e)
+        }
         MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mimeType), null)
         return destFile.absolutePath
     }
 
     /**
-     * Video dosyasını Movies/Aura (yedek Download/Aura) klasörüne kaydeder.
+     * Video dosyasını herkese açık Movies/Aura (yedek Downloads/Aura) klasörüne kaydeder.
+     * Uygulama kaldırılsa dahi kalıcı kalır ve MediaScannerConnection.scanFile() çağrılır.
      */
     private fun persistVideoToMoviesAura(
         sourceFile: File,
@@ -609,38 +898,56 @@ class MediaDownloadManager(
             }.getOrNull()
 
             if (uri != null) {
-                resolver.openOutputStream(uri)?.use { out ->
-                    sourceFile.inputStream().use { it.copyTo(out) }
-                }
-                primaryValues.clear()
-                primaryValues.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(uri, primaryValues, null, null)
+                val copied = runCatching {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        sourceFile.inputStream().use { it.copyTo(out) }
+                    } != null
+                }.getOrDefault(false)
+                if (copied) {
+                    primaryValues.clear()
+                    primaryValues.put(MediaStore.Video.Media.IS_PENDING, 0)
+                    resolver.update(uri, primaryValues, null, null)
 
-                val path = resolvePathFromMediaStore(uri)
-                if (!path.isNullOrBlank()) {
+                    val path = resolvePathFromMediaStore(uri)
+                        ?: File(
+                            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Aura"),
+                            fileName
+                        ).absolutePath
                     MediaScannerConnection.scanFile(context, arrayOf(path), arrayOf(mimeType), null)
                     return path
+                } else {
+                    runCatching { resolver.delete(uri, null, null) }
                 }
             } else {
-                // Yedek olarak Download/Aura konumuna yaz
+                // Yedek olarak herkesin erişebildiği Downloads/Aura konumuna yaz
                 val downloadValues = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, mimeType)
                     put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Aura")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
-                val dlUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, downloadValues)
+                val dlUri = runCatching {
+                    resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, downloadValues)
+                }.getOrNull()
                 if (dlUri != null) {
-                    resolver.openOutputStream(dlUri)?.use { out ->
-                        sourceFile.inputStream().use { it.copyTo(out) }
-                    }
-                    downloadValues.clear()
-                    downloadValues.put(MediaStore.Downloads.IS_PENDING, 0)
-                    resolver.update(dlUri, downloadValues, null, null)
-                    val path = resolvePathFromMediaStore(dlUri)
-                    if (!path.isNullOrBlank()) {
+                    val copied = runCatching {
+                        resolver.openOutputStream(dlUri)?.use { out ->
+                            sourceFile.inputStream().use { it.copyTo(out) }
+                        } != null
+                    }.getOrDefault(false)
+                    if (copied) {
+                        downloadValues.clear()
+                        downloadValues.put(MediaStore.Downloads.IS_PENDING, 0)
+                        resolver.update(dlUri, downloadValues, null, null)
+                        val path = resolvePathFromMediaStore(dlUri)
+                            ?: File(
+                                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Aura"),
+                                fileName
+                            ).absolutePath
                         MediaScannerConnection.scanFile(context, arrayOf(path), arrayOf(mimeType), null)
                         return path
+                    } else {
+                        runCatching { resolver.delete(dlUri, null, null) }
                     }
                 }
             }
@@ -654,10 +961,18 @@ class MediaDownloadManager(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 "Aura"
             ).takeIf { it.exists() || it.mkdirs() }
-            ?: File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Aura").apply { mkdirs() }
+            ?: throw IllegalStateException(context.getString(R.string.download_folder_creation_failed))
+
+        if (!moviesDir.canWrite()) {
+            throw IllegalStateException(context.getString(R.string.download_folder_creation_failed))
+        }
 
         val destFile = resolveUniqueFile(moviesDir, fileName)
-        sourceFile.copyTo(destFile, overwrite = true)
+        try {
+            sourceFile.copyTo(destFile, overwrite = true)
+        } catch (e: Exception) {
+            throw IllegalStateException(context.getString(R.string.download_folder_creation_failed), e)
+        }
         MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mimeType), null)
         return destFile.absolutePath
     }

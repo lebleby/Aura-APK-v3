@@ -1,17 +1,22 @@
 package com.example.player
 
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.example.tile.AuraQuickSettingsTileService
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 
 /**
- * AuraPlayerController, AuraPlaybackService (MediaSessionService) ve AuraWidgetProvider arasında
- * aktif oynatıcı ve oturum senkronizasyonunu sağlayan merkezi köprü.
+ * AuraPlayerController, AuraPlaybackService (MediaSessionService), AuraWidgetProvider ve
+ * AuraQuickSettingsTileService arasında aktif oynatıcı ve oturum senkronizasyonunu sağlayan merkezi köprü.
  */
 object AuraPlaybackBridge {
     private const val TAG = "AuraPlaybackBridge"
@@ -82,7 +87,7 @@ object AuraPlaybackBridge {
     }
 
     /**
-     * Harici denetimlerden (bildirim, kulaklık, widget) oynat/duraklat çağrısını yürütür.
+     * Harici denetimlerden (bildirim, kulaklık, widget, Quick Settings) oynat/duraklat çağrısını yürütür.
      */
     fun togglePlayPause(): Boolean {
         val ctrl = controller ?: return false
@@ -106,5 +111,37 @@ object AuraPlaybackBridge {
         val ctrl = controller ?: return false
         ctrl.skipToPrevious()
         return true
+    }
+
+    /**
+     * Şu anda ses oynatılıp oynatılmadığını döndürür.
+     */
+    fun isPlaying(): Boolean = controller?.nowPlayingState?.value?.isPlaying == true
+
+    /**
+     * Aktif bir parça yüklenmiş olup olmadığını döndürür.
+     */
+    fun hasActiveTrack(): Boolean = controller?.nowPlayingState?.value?.activeTrack != null
+
+    /**
+     * Varsa aktif parça adını döndürür.
+     */
+    fun activeTrackTitle(): String? = controller?.nowPlayingState?.value?.activeTrack?.title
+
+    /**
+     * Uyku zamanlayıcısı tamamlandığında oynatmayı duraklatır, medya bildirimini kaldırır ve Tile'ı günceller.
+     */
+    @OptIn(UnstableApi::class)
+    fun pauseAndDismissNotification(context: Context) {
+        controller?.pausePlayback()
+        serviceInstance?.pauseAndDismissNotification()
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+            nm?.activeNotifications
+                ?.filter { it.notification.channelId == DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID }
+                ?.forEach { nm.cancel(it.id) }
+        }
+        AuraQuickSettingsTileService.requestTileUpdate(context)
     }
 }

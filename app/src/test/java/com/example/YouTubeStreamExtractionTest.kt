@@ -1,6 +1,8 @@
 package com.example
 
+import com.example.data.DirectAudioStream
 import com.example.data.DownloaderImpl
+import com.example.data.VideoResolutionOption
 import com.example.data.YouTubeRepository
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.intOrNull
@@ -115,5 +117,63 @@ class YouTubeStreamExtractionTest {
         assertTrue(extracted != null && extracted.startsWith("{") && extracted.endsWith("}"))
         val jsonObj = kotlinx.serialization.json.Json.parseToJsonElement(extracted!!).jsonObject
         assertEquals("OK", jsonObj["playabilityStatus"]!!.jsonObject["status"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `Innertube VISIONOS client 101 includes visitorData and omits PO tokens`() {
+        val repo = YouTubeRepository()
+        val sampleVisitor = "Cgt0ZXN0VmlzaXRvcklk"
+        assertEquals("101", YouTubeRepository.InnertubeClient.VISIONOS.clientIdHeader)
+        val body = repo.buildInnertubeRequestBody(
+            videoId = "dQw4w9WgXcQ",
+            client = YouTubeRepository.InnertubeClient.VISIONOS,
+            visitorData = sampleVisitor
+        )
+        val client = body["context"]!!.jsonObject["client"]!!.jsonObject
+        assertEquals("VISIONOS", client["clientName"]!!.jsonPrimitive.content)
+        assertEquals(sampleVisitor, client["visitorData"]!!.jsonPrimitive.content)
+        assertFalse(body.containsKey("serviceIntegrityDimensions"))
+        assertFalse(body.toString().contains("poToken"))
+    }
+
+    @Test
+    fun `Innertube TVHTML5_SIMPLY_EMBEDDED client 85 includes embed thirdParty context`() {
+        val repo = YouTubeRepository()
+        assertEquals("85", YouTubeRepository.InnertubeClient.TVHTML5_SIMPLY_EMBEDDED.clientIdHeader)
+        val body = repo.buildInnertubeRequestBody(
+            videoId = "dQw4w9WgXcQ",
+            client = YouTubeRepository.InnertubeClient.TVHTML5_SIMPLY_EMBEDDED
+        )
+        val context = body["context"]!!.jsonObject
+        val client = context["client"]!!.jsonObject
+        assertEquals("TVHTML5_SIMPLY_EMBEDDED_PLAYER", client["clientName"]!!.jsonPrimitive.content)
+        assertEquals("EMBED", client["clientScreen"]!!.jsonPrimitive.content)
+        assertTrue(context.containsKey("thirdParty"))
+    }
+
+    @Test
+    fun `extractVisitorDataFromText parses visitorData from watch HTML`() {
+        val repo = YouTubeRepository()
+        val html = """<script>var ytcfg = {"VISITOR_DATA":"CgtYWVo1MjM0NTY%3D"};</script>"""
+        assertEquals("CgtYWVo1MjM0NTY%3D", repo.extractVisitorDataFromText(html))
+    }
+
+    @Test
+    fun `invalidateCachedStreams clears both audio and video stream caches`() {
+        val watchUrl = "https://www.youtube.com/watch?v=cacheTest123"
+        YouTubeRepository.cacheAudioStream(
+            watchUrl,
+            DirectAudioStream("https://example.com/audio.m4a", 128, "m4a", "audio/mp4")
+        )
+        YouTubeRepository.cacheVideoStream(
+            watchUrl,
+            listOf(VideoResolutionOption("720p", 720, "https://example.com/v.mp4", "mp4", "video/mp4"))
+        )
+        assertTrue(YouTubeRepository.getCachedAudioStream(watchUrl) != null)
+        assertTrue(YouTubeRepository.getCachedVideoStream(watchUrl) != null)
+
+        YouTubeRepository.invalidateCachedStreams(watchUrl)
+        assertTrue(YouTubeRepository.getCachedAudioStream(watchUrl) == null)
+        assertTrue(YouTubeRepository.getCachedVideoStream(watchUrl) == null)
     }
 }

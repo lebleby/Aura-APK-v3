@@ -6,23 +6,30 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -63,10 +70,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -112,13 +123,30 @@ fun LibraryScreen(
     onDeletePlaylistClick: (AuraPlaylist) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val sortEnabled = libraryState.selectedFilter != LibraryFilterTab.PLAYLISTS
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                    }
+                )
+            }
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp)
+        ) {
         // Başlık ve yenileme düğmesi
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -223,6 +251,13 @@ fun LibraryScreen(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline
                 ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                    }
+                ),
                 modifier = Modifier
                     .weight(1f)
                     .testTag("library_search_input")
@@ -265,18 +300,24 @@ fun LibraryScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .padding(horizontal = 28.dp)
+                                    .padding(horizontal = 24.dp)
                             ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_empty_library),
-                                    contentDescription = stringResource(R.string.library_empty_title),
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.78f)
-                                        .height(160.dp)
-                                        .clip(RoundedCornerShape(22.dp))
-                                )
-                                Spacer(Modifier.height(18.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    shadowElevation = 4.dp,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.img_empty_library),
+                                        contentDescription = stringResource(R.string.library_empty_title),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.78f)
+                                            .height(160.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                    )
+                                }
+                                Spacer(Modifier.height(24.dp))
                                 Text(
                                     text = stringResource(R.string.library_empty_title),
                                     style = MaterialTheme.typography.titleLarge,
@@ -300,7 +341,7 @@ fun LibraryScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = 6.dp,
-                                    bottom = if (hasMiniPlayer) 24.dp else 20.dp
+                                    bottom = (if (hasMiniPlayer) 24.dp else 20.dp) + navBarBottom
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier
@@ -376,7 +417,7 @@ fun LibraryScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = 6.dp,
-                                    bottom = if (hasMiniPlayer) 24.dp else 20.dp
+                                    bottom = (if (hasMiniPlayer) 24.dp else 20.dp) + navBarBottom
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier
@@ -470,7 +511,7 @@ fun LibraryScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = 6.dp,
-                                    bottom = if (hasMiniPlayer) 24.dp else 20.dp
+                                    bottom = (if (hasMiniPlayer) 24.dp else 20.dp) + navBarBottom
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier
@@ -509,6 +550,7 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -565,11 +607,14 @@ private fun LibraryTrackCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onAddToPlaylist
             )
             .testTag("library_item_card_${item.id}"),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),
@@ -595,13 +640,21 @@ private fun LibraryTrackCard(
                 } else {
                     MaterialTheme.colorScheme.secondaryContainer
                 },
-                modifier = Modifier.size(46.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
                         text = badgeEmoji,
                         style = MaterialTheme.typography.titleLarge
                     )
+                    if (!item.artworkUri.isNullOrBlank()) {
+                        AsyncImage(
+                            model = item.artworkUri,
+                            contentDescription = item.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
 
@@ -616,10 +669,13 @@ private fun LibraryTrackCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val artistPrefix = item.artistName?.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
                     Text(
-                        text = "${AuraFormatters.formatDurationMs(item.durationMs)} · ${AuraFormatters.formatFileSize(item.sizeBytes)}",
+                        text = "$artistPrefix${AuraFormatters.formatDurationMs(item.durationMs)} · ${AuraFormatters.formatFileSize(item.sizeBytes)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (isPlaying) {
                         Spacer(Modifier.width(8.dp))
@@ -706,11 +762,14 @@ private fun FavoriteTrackCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onAddToPlaylist
             )
             .testTag("favorite_item_card_${track.key}"),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),
@@ -848,8 +907,11 @@ private fun PlaylistSummaryCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .testTag("playlist_card_${playlist.id}"),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),

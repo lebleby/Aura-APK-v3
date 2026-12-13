@@ -61,7 +61,7 @@ class YouTubeRepository(private val context: Context? = null) {
     companion object {
         private const val TAG = "YouTubeRepository"
         const val IP_BLOCKED_TURKISH_MESSAGE =
-            "İndirme başarısız: YouTube IP engeli (403). Lütfen VPN kullanın."
+            "İndirme başarısız. Lütfen farklı bir ağ deneyin."
 
         data class CachedAudio(val stream: DirectAudioStream, val timestampMs: Long = System.currentTimeMillis())
         data class CachedVideo(val options: List<VideoResolutionOption>, val timestampMs: Long = System.currentTimeMillis())
@@ -70,6 +70,9 @@ class YouTubeRepository(private val context: Context? = null) {
 
         private val audioCache = java.util.concurrent.ConcurrentHashMap<String, CachedAudio>()
         private val videoCache = java.util.concurrent.ConcurrentHashMap<String, CachedVideo>()
+        private val visitorDataCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+        private val pipedInstancesCache = java.util.concurrent.ConcurrentHashMap<String, Pair<List<String>, Long>>()
+        private val invidiousInstancesCache = java.util.concurrent.ConcurrentHashMap<String, Pair<List<String>, Long>>()
 
         fun cacheAudioStream(videoWatchUrl: String, stream: DirectAudioStream) {
             audioCache[videoWatchUrl] = CachedAudio(stream, System.currentTimeMillis())
@@ -95,6 +98,14 @@ class YouTubeRepository(private val context: Context? = null) {
             }
             videoCache.remove(videoWatchUrl)
             return null
+        }
+
+        /**
+         * Belirli bir video için önbellekteki ses/video akışı URL'lerini temizler (örn. HTTP 403 sonrası).
+         */
+        fun invalidateCachedStreams(videoWatchUrl: String) {
+            audioCache.remove(videoWatchUrl)
+            videoCache.remove(videoWatchUrl)
         }
 
         /**
@@ -258,91 +269,83 @@ class YouTubeRepository(private val context: Context? = null) {
 
     /**
      * Video URL'sinden doğrudan progresif ses akışını çözer:
-     * 1) NewPipeExtractor
-     * 2) Farklı Innertube istemcileri (ANDROID_VR, IOS, TVHTML5_SIMPLY_EMBEDDED_PLAYER)
-     * 3) Piped / Invidious yedek sunucuları (HTTP durum/gövde loglu)
-     * 4) Son çare: ANDROID_TESTSUITE istemcisi ve WebView ytInitialPlayerResponse çıkarıcı
-     * Hepsi başarısız olursa net Türkçe IP engeli uyarısı fırlatır.
+     * - PROXY_FALLBACK ("Piped / Invidious" veya "Farklı Sunucudan Dene"): Yalnızca Piped ve Invidious dener.
+     * - AUTO ("Otomatik"): Önce VISIONOS (istemci 101, visitorData ile, PO Token olmadan) dener;
+     *   erişilemezse veya HTTP 403 dönerse TVHTML5/IOS/ANDROID_VR ile vakit kaybetmeden DOĞRUDAN Piped/Invidious'a geçer.
+     * - DIRECT_YOUTUBE ("Doğrudan YouTube"): Yalnızca doğrudan YouTube istemcilerini dener.
      */
     suspend fun extractDirectAudioStream(
         videoWatchUrl: String,
         targetBitrateKbps: Int = 192,
-        fastMode: Boolean = true
+        fastMode: Boolean = true,
+        serverMode: DownloadServerMode = DownloadServerMode.AUTO,
+        onProxyFallback: ((String) -> Unit)? = null
     ): DirectAudioStream = withContext(Dispatchers.IO) {
         ensureInitialized()
-        getCachedAudioStream(videoWatchUrl)?.let { cached ->
-            logInfo("5 dakikalık bellek önbelleğinden ses akışı kullanılıyor: ${cached.url.take(100)}")
-            return@withContext cached
+        if (serverMode != DownloadServerMode.PROXY_FALLBACK) {
+            getCachedAudioStream(videoWatchUrl)?.let { cached ->
+                if (serverMode != DownloadServerMode.DIRECT_YOUTUBE || !cached.isProxyStream) {
+                    if (cached.isProxyStream) {
+                        onProxyFallback?.invoke("Piped")
+                    }
+                    logInfo("5 dakikalık bellek önbelleğinden ses akışı kullanılıyor: ${cached.url.take(100)}")
+                    return@withContext cached
+                }
+            }
+        } else {
+            invalidateCachedStreams(videoWatchUrl)
         }
 
         var lastError: Throwable? = null
         val videoId = extractYouTubeVideoId(videoWatchUrl)
             ?: throw IllegalStateException("Geçersiz YouTube video bağlantısı: $videoWatchUrl")
 
-        // 1. En hızlı doğrudan istemciler: ANDROID_TESTSUITE ve IOS
-        val directClients = listOf(
-            InnertubeClient.ANDROID_TESTSUITE,
-            InnertubeClient.IOS,
-            InnertubeClient.ANDROID_VR
-        )
-        for (client in directClients) {
+        // "Farklı Sunucudan Dene" veya PROXY_FALLBACK modu seçiliyse ZORLA yalnızca Piped/Invidious dene
+        if (serverMode == DownloadServerMode.PROXY_FALLBACK) {
             try {
-                logInfo("Hızlı doğrudan YouTube istemcisi deneniyor: ${client.clientName} ($videoId)")
-                val (audioStreams, _) = fetchInnertubeStreams(videoId, client)
-                val chosen = selectBestAudioCandidate(audioStreams, targetBitrateKbps)
-                if (chosen != null && isValidDirectMediaUrl(chosen.url)) {
-                    _lastStreamExtractionError.value = null
-                    logInfo("${client.clientName} başarılı: ${chosen.url.take(100)}")
-                    cacheAudioStream(videoWatchUrl, chosen)
-                    return@withContext chosen
-                }
+                logInfo("Piped/Invidious zorunlu yedek ses araması başlatılıyor ($videoId)")
+                onProxyFallback?.invoke("Piped")
+                val fallbackStream = extractAudioViaFallbacks(videoId, targetBitrateKbps)
+                _lastStreamExtractionError.value = null
+                cacheAudioStream(videoWatchUrl, fallbackStream)
+                return@withContext fallbackStream
             } catch (t: Throwable) {
                 lastError = t
-                logWarn("${client.clientName} uyarısı [$videoId]: ${t.message}")
+                val finalErrorSummary = buildErrorDiagnosticSummary(lastError)
+                _lastStreamExtractionError.value = finalErrorSummary
+                logWarn("Piped/Invidious zorunlu ses araması başarısız [$videoId]: $finalErrorSummary")
+                throw IllegalStateException(IP_BLOCKED_TURKISH_MESSAGE, lastError)
             }
         }
 
-        // 2. NewPipeExtractor ile doğrudan akış
+        // Gerçek visitorData değerini watch HTML veya visitor_id üzerinden al (PO Token kullanılmaz)
+        val visitorData = fetchVisitorData(videoId)
+
+        // 1. Önce VISIONOS (istemci 101) dene ve gerçek indirme erişilebilirliğini (403 kontrolü) doğrula
         try {
-            val extractor = ServiceList.YouTube.getStreamExtractor(videoWatchUrl)
-            extractor.fetchPage()
-
-            val progressiveStreams = extractor.audioStreams
-                .filter { stream -> isValidProgressiveDirectStream(stream) }
-
-            if (progressiveStreams.isNotEmpty()) {
-                val m4aStreams = progressiveStreams.filter {
-                    it.format?.suffix.equals("m4a", ignoreCase = true)
-                }
-                val candidates = m4aStreams.ifEmpty { progressiveStreams }
-                val selected = candidates.minByOrNull { stream ->
-                    abs(stream.averageBitrate - targetBitrateKbps)
-                } ?: candidates.maxByOrNull { it.averageBitrate }!!
-
-                val ext = selected.format?.suffix?.lowercase() ?: "m4a"
-                val mime = selected.format?.mimeType ?: if (ext == "m4a") "audio/mp4" else "audio/webm"
-                val streamUrl = selected.content.orEmpty()
-                if (streamUrl.isNotBlank()) {
-                    _lastStreamExtractionError.value = null
-                    logInfo("NewPipeExtractor ses akışı çözüldü: ${streamUrl.take(100)}")
-                    val result = DirectAudioStream(
-                        url = streamUrl,
-                        averageBitrateKbps = selected.averageBitrate,
-                        fileExtension = ext,
-                        mimeType = mime
-                    )
-                    cacheAudioStream(videoWatchUrl, result)
-                    return@withContext result
-                }
+            logInfo("Sessiz istemci deneniyor: ${InnertubeClient.VISIONOS.clientName} ($videoId)")
+            val (audioStreams, _) = fetchInnertubeStreams(videoId, InnertubeClient.VISIONOS, visitorData)
+            val chosen = selectBestAudioCandidate(audioStreams, targetBitrateKbps)
+            if (chosen != null && isValidDirectMediaUrl(chosen.url) &&
+                isDirectStreamReachable(chosen.url, InnertubeClient.VISIONOS.clientName)
+            ) {
+                _lastStreamExtractionError.value = null
+                logInfo("VISIONOS ses akışı başarılı ve erişilebilir: ${chosen.url.take(100)}")
+                cacheAudioStream(videoWatchUrl, chosen)
+                return@withContext chosen
+            } else if (chosen != null) {
+                logWarn("VISIONOS ses akışı HTTP 403/erişim engeli verdi [$videoId], Piped/Invidious'a geçiliyor.")
             }
         } catch (t: Throwable) {
             lastError = t
-            logWarn("NewPipeExtractor ses akışı uyarısı [$videoWatchUrl]: ${t.message}")
+            logWarn("VISIONOS uyarısı [$videoId]: ${t.message}")
         }
 
-        // 3. fastMode kapalıysa Piped / Invidious vekil sunucuları dene
-        if (!fastMode) {
+        // 2. AUTO ("Otomatik") modda VISIONOS başarısızsa TVHTML5/IOS/ANDROID_VR denemeden DOĞRUDAN Piped/Invidious'a geç
+        if (serverMode == DownloadServerMode.AUTO) {
             try {
+                logInfo("VISIONOS başarısız/engelli; doğrudan Piped/Invidious sunucularına geçiliyor ($videoId)")
+                onProxyFallback?.invoke("Piped")
                 val fallbackStream = extractAudioViaFallbacks(videoId, targetBitrateKbps)
                 _lastStreamExtractionError.value = null
                 cacheAudioStream(videoWatchUrl, fallbackStream)
@@ -353,33 +356,83 @@ class YouTubeRepository(private val context: Context? = null) {
             }
         }
 
-        // 4. Son Çare: WebView ile ytInitialPlayerResponse çıkarma
-        if (context != null) {
+        // 3. Yalnızca DIRECT_YOUTUBE modunda diğer doğrudan YouTube istemcilerini dene
+        if (serverMode == DownloadServerMode.DIRECT_YOUTUBE) {
+            val directClients = listOf(
+                InnertubeClient.TVHTML5_SIMPLY_EMBEDDED,
+                InnertubeClient.IOS,
+                InnertubeClient.ANDROID_VR,
+                InnertubeClient.ANDROID_TESTSUITE
+            )
+            for (client in directClients) {
+                try {
+                    logInfo("Doğrudan YouTube yedeği deneniyor: ${client.clientName} ($videoId)")
+                    val (audioStreams, _) = fetchInnertubeStreams(videoId, client, visitorData)
+                    val chosen = selectBestAudioCandidate(audioStreams, targetBitrateKbps)
+                    if (chosen != null && isValidDirectMediaUrl(chosen.url) &&
+                        isDirectStreamReachable(chosen.url, client.clientName)
+                    ) {
+                        _lastStreamExtractionError.value = null
+                        cacheAudioStream(videoWatchUrl, chosen)
+                        return@withContext chosen
+                    }
+                } catch (t: Throwable) {
+                    lastError = t
+                    logWarn("${client.clientName} uyarısı [$videoId]: ${t.message}")
+                }
+            }
+
             try {
-                logInfo("Son çare WebView akış çıkarıcı deneniyor ($videoId)")
-                val (audioStreams, _) = extractStreamsViaWebView(context, videoId)
-                val chosen = selectBestAudioCandidate(audioStreams, targetBitrateKbps)
-                if (chosen != null && isValidDirectMediaUrl(chosen.url)) {
-                    logInfo("WebView çıkarıcı başarılı: ${chosen.url.take(100)}")
-                    cacheAudioStream(videoWatchUrl, chosen)
-                    return@withContext chosen
+                val extractor = ServiceList.YouTube.getStreamExtractor(videoWatchUrl)
+                extractor.fetchPage()
+
+                val progressiveStreams = extractor.audioStreams
+                    .filter { stream -> isValidProgressiveDirectStream(stream) }
+
+                if (progressiveStreams.isNotEmpty()) {
+                    val m4aStreams = progressiveStreams.filter {
+                        it.format?.suffix.equals("m4a", ignoreCase = true)
+                    }
+                    val candidates = m4aStreams.ifEmpty { progressiveStreams }
+                    val selected = candidates.minByOrNull { stream ->
+                        abs(stream.averageBitrate - targetBitrateKbps)
+                    } ?: candidates.maxByOrNull { it.averageBitrate }!!
+
+                    val ext = selected.format?.suffix?.lowercase() ?: "m4a"
+                    val mime = selected.format?.mimeType ?: if (ext == "m4a") "audio/mp4" else "audio/webm"
+                    val streamUrl = selected.content.orEmpty()
+                    if (streamUrl.isNotBlank() && isDirectStreamReachable(streamUrl, "NewPipe")) {
+                        _lastStreamExtractionError.value = null
+                        val result = DirectAudioStream(
+                            url = streamUrl,
+                            averageBitrateKbps = selected.averageBitrate,
+                            fileExtension = ext,
+                            mimeType = mime
+                        )
+                        cacheAudioStream(videoWatchUrl, result)
+                        return@withContext result
+                    }
                 }
             } catch (t: Throwable) {
                 lastError = t
-                logWarn("WebView son çare uyarısı [$videoId]: ${t.message}")
+                logWarn("NewPipeExtractor ses akışı uyarısı [$videoWatchUrl]: ${t.message}")
             }
-        }
 
-        // fastMode açıkken tüm doğrudan yöntemler tükendiyse son çare olarak Piped dene
-        if (fastMode) {
-            try {
-                logInfo("Doğrudan istemciler tükendi, son çare Piped deneniyor ($videoId)")
-                val fallbackStream = extractAudioViaFallbacks(videoId, targetBitrateKbps)
-                _lastStreamExtractionError.value = null
-                cacheAudioStream(videoWatchUrl, fallbackStream)
-                return@withContext fallbackStream
-            } catch (t: Throwable) {
-                lastError = t
+            if (context != null) {
+                try {
+                    val (audioStreams, _) = extractStreamsViaWebView(context, videoId)
+                    val chosen = selectBestAudioCandidate(audioStreams, targetBitrateKbps)
+                    if (chosen != null && isValidDirectMediaUrl(chosen.url) &&
+                        isDirectStreamReachable(chosen.url, "WebView")
+                    ) {
+                        _lastStreamExtractionError.value = null
+                        cacheAudioStream(videoWatchUrl, chosen)
+                        return@withContext chosen
+                    }
+                } catch (t: Throwable) {
+                    lastError = t
+                    logWarn("WebView ses yedeği uyarısı [$videoId]: ${t.message}")
+                }
             }
         }
 
@@ -390,82 +443,76 @@ class YouTubeRepository(private val context: Context? = null) {
     }
 
     /**
-     * Video için mevcut olan doğrudan progresif MP4 çözünürlüklerini listeler.
-     * Hızlı doğrudan istemcileri (ANDROID_TESTSUITE, IOS) ve 5 dakikalık önbelleği önceliklendirir.
+     * Video için mevcut olan doğrudan progresif MP4 çözünürlüklerini çözer:
+     * - PROXY_FALLBACK: Yalnızca Piped/Invidious dener.
+     * - AUTO: Önce VISIONOS (101) dener; başarısız/403 ise TVHTML5/IOS/ANDROID_VR denemeden DOĞRUDAN Piped/Invidious'a geçer.
+     * - DIRECT_YOUTUBE: Yalnızca doğrudan YouTube istemcilerini dener.
      */
     suspend fun extractAvailableVideoStreams(
         videoWatchUrl: String,
-        fastMode: Boolean = true
+        fastMode: Boolean = true,
+        serverMode: DownloadServerMode = DownloadServerMode.AUTO,
+        onProxyFallback: ((String) -> Unit)? = null
     ): List<VideoResolutionOption> = withContext(Dispatchers.IO) {
         ensureInitialized()
-        getCachedVideoStream(videoWatchUrl)?.let { cached ->
-            logInfo("5 dakikalık bellek önbelleğinden video akışları kullanılıyor: ${cached.size} seçenek")
-            return@withContext cached
+        if (serverMode != DownloadServerMode.PROXY_FALLBACK) {
+            getCachedVideoStream(videoWatchUrl)?.let { cached ->
+                val isCachedProxy = cached.firstOrNull()?.isProxyStream == true
+                if (serverMode != DownloadServerMode.DIRECT_YOUTUBE || !isCachedProxy) {
+                    if (isCachedProxy) {
+                        onProxyFallback?.invoke("Piped")
+                    }
+                    logInfo("5 dakikalık bellek önbelleğinden video akışları kullanılıyor: ${cached.size} seçenek")
+                    return@withContext cached
+                }
+            }
+        } else {
+            invalidateCachedStreams(videoWatchUrl)
         }
 
         var lastError: Throwable? = null
         val videoId = extractYouTubeVideoId(videoWatchUrl)
             ?: throw IllegalStateException("Geçersiz YouTube video bağlantısı: $videoWatchUrl")
 
-        // 1. En hızlı doğrudan istemciler: ANDROID_TESTSUITE ve IOS
-        val directClients = listOf(
-            InnertubeClient.ANDROID_TESTSUITE,
-            InnertubeClient.IOS,
-            InnertubeClient.ANDROID_VR
-        )
-        for (client in directClients) {
-            try {
-                logInfo("Video için hızlı istemci deneniyor: ${client.clientName} ($videoId)")
-                val (_, videoStreams) = fetchInnertubeStreams(videoId, client)
-                if (videoStreams.isNotEmpty()) {
-                    _lastStreamExtractionError.value = null
-                    logInfo("${client.clientName} video başarılı (${videoStreams.size} seçenek)")
-                    cacheVideoStream(videoWatchUrl, videoStreams)
-                    return@withContext videoStreams
-                }
-            } catch (t: Throwable) {
-                lastError = t
-                logWarn("${client.clientName} video uyarısı [$videoId]: ${t.message}")
+        // Zorunlu Piped/Invidious modu
+        if (serverMode == DownloadServerMode.PROXY_FALLBACK) {
+            logInfo("Piped/Invidious zorunlu yedek video araması başlatılıyor ($videoId)")
+            onProxyFallback?.invoke("Piped")
+            val fallbackVideos = extractVideoViaFallbacks(videoId)
+            if (fallbackVideos.isNotEmpty()) {
+                _lastStreamExtractionError.value = null
+                cacheVideoStream(videoWatchUrl, fallbackVideos)
+                return@withContext fallbackVideos
             }
+            _lastStreamExtractionError.value = IP_BLOCKED_TURKISH_MESSAGE
+            throw IllegalStateException(IP_BLOCKED_TURKISH_MESSAGE)
         }
 
-        // 2. NewPipeExtractor
+        val visitorData = fetchVisitorData(videoId)
+
+        // 1. Önce VISIONOS (istemci 101) dene ve gerçek erişilebilirliğini doğrula
         try {
-            val extractor = ServiceList.YouTube.getStreamExtractor(videoWatchUrl)
-            extractor.fetchPage()
-
-            val mapped = extractor.videoStreams
-                .filter { stream -> isValidProgressiveDirectVideo(stream) }
-                .mapNotNull { stream ->
-                    val res = stream.getResolution().orEmpty().trim()
-                    val url = stream.content.orEmpty()
-                    if (res.isBlank() || url.isBlank()) return@mapNotNull null
-                    val ext = stream.format?.suffix?.lowercase() ?: "mp4"
-                    val mime = stream.format?.mimeType ?: "video/mp4"
-                    VideoResolutionOption(
-                        resolutionLabel = res,
-                        heightPx = parseResolutionHeight(res),
-                        url = url,
-                        fileExtension = ext,
-                        mimeType = mime
-                    )
-                }
-                .distinctBy { it.resolutionLabel }
-                .sortedByDescending { it.heightPx }
-
-            if (mapped.isNotEmpty()) {
+            logInfo("Video için istemci deneniyor: ${InnertubeClient.VISIONOS.clientName} ($videoId)")
+            val (_, videoStreams) = fetchInnertubeStreams(videoId, InnertubeClient.VISIONOS, visitorData)
+            if (videoStreams.isNotEmpty() &&
+                isDirectStreamReachable(videoStreams.first().url, "VISIONOS_Video")
+            ) {
                 _lastStreamExtractionError.value = null
-                logInfo("NewPipeExtractor video akışları çözüldü (${mapped.size} seçenek)")
-                cacheVideoStream(videoWatchUrl, mapped)
-                return@withContext mapped
+                logInfo("VISIONOS video başarılı ve erişilebilir (${videoStreams.size} seçenek)")
+                cacheVideoStream(videoWatchUrl, videoStreams)
+                return@withContext videoStreams
+            } else if (videoStreams.isNotEmpty()) {
+                logWarn("VISIONOS video akışı HTTP 403/erişim engeli verdi [$videoId], Piped/Invidious'a geçiliyor.")
             }
         } catch (t: Throwable) {
             lastError = t
-            logWarn("NewPipeExtractor video akışı uyarısı [$videoWatchUrl]: ${t.message}")
+            logWarn("VISIONOS video uyarısı [$videoId]: ${t.message}")
         }
 
-        // 3. fastMode kapalıysa Piped / Invidious
-        if (!fastMode) {
+        // 2. AUTO modda VISIONOS başarısızsa TVHTML5/IOS/ANDROID_VR denemeden DOĞRUDAN Piped/Invidious'a geç
+        if (serverMode == DownloadServerMode.AUTO) {
+            logInfo("VISIONOS video başarısız/engelli; doğrudan Piped/Invidious sunucularına geçiliyor ($videoId)")
+            onProxyFallback?.invoke("Piped")
             val fallbackVideos = extractVideoViaFallbacks(videoId)
             if (fallbackVideos.isNotEmpty()) {
                 _lastStreamExtractionError.value = null
@@ -474,28 +521,76 @@ class YouTubeRepository(private val context: Context? = null) {
             }
         }
 
-        // 4. Son Çare: WebView
-        if (context != null) {
+        // 3. Yalnızca DIRECT_YOUTUBE modunda diğer YouTube istemcilerini dene
+        if (serverMode == DownloadServerMode.DIRECT_YOUTUBE) {
+            val directClients = listOf(
+                InnertubeClient.TVHTML5_SIMPLY_EMBEDDED,
+                InnertubeClient.IOS,
+                InnertubeClient.ANDROID_VR,
+                InnertubeClient.ANDROID_TESTSUITE
+            )
+            for (client in directClients) {
+                try {
+                    logInfo("Doğrudan video yedeği deneniyor: ${client.clientName} ($videoId)")
+                    val (_, videoStreams) = fetchInnertubeStreams(videoId, client, visitorData)
+                    if (videoStreams.isNotEmpty() &&
+                        isDirectStreamReachable(videoStreams.first().url, "${client.clientName}_Video")
+                    ) {
+                        _lastStreamExtractionError.value = null
+                        cacheVideoStream(videoWatchUrl, videoStreams)
+                        return@withContext videoStreams
+                    }
+                } catch (t: Throwable) {
+                    lastError = t
+                    logWarn("${client.clientName} video uyarısı [$videoId]: ${t.message}")
+                }
+            }
+
             try {
-                val (_, videoStreams) = extractStreamsViaWebView(context, videoId)
-                if (videoStreams.isNotEmpty()) {
+                val extractor = ServiceList.YouTube.getStreamExtractor(videoWatchUrl)
+                extractor.fetchPage()
+
+                val mapped = extractor.videoStreams
+                    .filter { stream -> isValidProgressiveDirectVideo(stream) }
+                    .mapNotNull { stream ->
+                        val res = stream.getResolution().orEmpty().trim()
+                        val url = stream.content.orEmpty()
+                        if (res.isBlank() || url.isBlank()) return@mapNotNull null
+                        val ext = stream.format?.suffix?.lowercase() ?: "mp4"
+                        val mime = stream.format?.mimeType ?: "video/mp4"
+                        VideoResolutionOption(
+                            resolutionLabel = res,
+                            heightPx = parseResolutionHeight(res),
+                            url = url,
+                            fileExtension = ext,
+                            mimeType = mime
+                        )
+                    }
+                    .distinctBy { it.resolutionLabel }
+                    .sortedByDescending { it.heightPx }
+
+                if (mapped.isNotEmpty() && isDirectStreamReachable(mapped.first().url, "NewPipe_Video")) {
                     _lastStreamExtractionError.value = null
-                    cacheVideoStream(videoWatchUrl, videoStreams)
-                    return@withContext videoStreams
+                    cacheVideoStream(videoWatchUrl, mapped)
+                    return@withContext mapped
                 }
             } catch (t: Throwable) {
                 lastError = t
-                logWarn("Video WebView son çare uyarısı [$videoId]: ${t.message}")
+                logWarn("NewPipeExtractor video akışı uyarısı [$videoWatchUrl]: ${t.message}")
             }
-        }
 
-        // fastMode açıkken hepsi başarısızsa son çare Piped
-        if (fastMode) {
-            val fallbackVideos = extractVideoViaFallbacks(videoId)
-            if (fallbackVideos.isNotEmpty()) {
-                _lastStreamExtractionError.value = null
-                cacheVideoStream(videoWatchUrl, fallbackVideos)
-                return@withContext fallbackVideos
+            if (context != null) {
+                try {
+                    val (_, videoStreams) = extractStreamsViaWebView(context, videoId)
+                    if (videoStreams.isNotEmpty() && isDirectStreamReachable(videoStreams.first().url, "WebView_Video")) {
+                        _lastStreamExtractionError.value = null
+                        cacheVideoStream(videoWatchUrl, videoStreams)
+                        return@withContext videoStreams
+                    }
+                } catch (t: Throwable) {
+                    lastError = t
+                    logWarn("Video WebView son çare uyarısı [$videoId]: ${t.message}")
+                }
             }
         }
 
@@ -511,6 +606,18 @@ class YouTubeRepository(private val context: Context? = null) {
         val clientIdHeader: String,
         val userAgent: String
     ) {
+        VISIONOS(
+            clientName = "VISIONOS",
+            clientVersion = "0.1",
+            clientIdHeader = "101",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+        ),
+        TVHTML5_SIMPLY_EMBEDDED(
+            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientVersion = "2.0",
+            clientIdHeader = "85",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+        ),
         ANDROID_VR(
             clientName = "ANDROID_VR",
             clientVersion = "1.60.19",
@@ -538,14 +645,89 @@ class YouTubeRepository(private val context: Context? = null) {
     }
 
     /**
+     * YouTube izleme sayfasından veya Innertube visitor_id ucundan gerçek visitorData değerini getirir.
+     * PO Token olmadan VISIONOS istemcisi için gereklidir ve 5 dakika önbellekte tutulur.
+     */
+    internal fun fetchVisitorData(videoId: String): String? {
+        val now = System.currentTimeMillis()
+        visitorDataCache["global"]?.let { (cached, ts) ->
+            if (now - ts < CACHE_TTL_MS && cached.isNotBlank()) return cached
+        }
+
+        // 1. Watch sayfası HTML içinden visitorData değerini çıkar
+        val fromHtml = runCatching {
+            val req = Request.Builder()
+                .url("https://www.youtube.com/watch?v=$videoId&hl=tr")
+                .get()
+                .header("User-Agent", AuraHttpClientProvider.USER_AGENT)
+                .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8")
+                .build()
+            AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val html = resp.body?.string().orEmpty()
+                extractVisitorDataFromText(html)
+            }
+        }.getOrNull()
+
+        if (!fromHtml.isNullOrBlank()) {
+            visitorDataCache["global"] = fromHtml to now
+            logDebug("Watch sayfasından visitorData alındı: ${fromHtml.take(24)}...")
+            return fromHtml
+        }
+
+        // 2. Yedek: /youtubei/v1/visitor_id ucundan visitorData al
+        val fromApi = runCatching {
+            val payload = buildJsonObject {
+                put("context", buildJsonObject {
+                    put("client", buildJsonObject {
+                        put("clientName", "WEB")
+                        put("clientVersion", "2.20250310.01.00")
+                        put("hl", "tr")
+                        put("gl", "TR")
+                    })
+                })
+            }
+            val req = Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", AuraHttpClientProvider.USER_AGENT)
+                .header("Origin", "https://www.youtube.com")
+                .build()
+            AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val root = jsonParser.parseToJsonElement(body).jsonObject
+                root["responseContext"]?.asObjectOrNull()?.optString("visitorData")
+                    ?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+
+        if (!fromApi.isNullOrBlank()) {
+            visitorDataCache["global"] = fromApi to now
+            logDebug("visitor_id ucundan visitorData alındı: ${fromApi.take(24)}...")
+        }
+        return fromApi
+    }
+
+    /**
+     * HTML veya JSON metninden "visitorData" / "VISITOR_DATA" değerini ayıklar.
+     */
+    internal fun extractVisitorDataFromText(text: String): String? {
+        val regex = Regex("""["'](?:visitorData|VISITOR_DATA)["']\s*:\s*["']([^"']+)["']""")
+        return regex.find(text)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+    }
+
+    /**
      * Belirtilen YouTube Innertube istemcisiyle /youtubei/v1/player üzerinden doğrudan akışları çeker.
+     * PO Token kesinlikle gönderilmez; mevcutsa gerçek visitorData eklenir.
      */
     internal fun fetchInnertubeStreams(
         videoId: String,
-        client: InnertubeClient
+        client: InnertubeClient,
+        visitorData: String? = null
     ): Pair<List<DirectAudioStream>, List<VideoResolutionOption>> {
-        val bodyJson = buildInnertubeRequestBody(videoId, client)
-        val req = Request.Builder()
+        val bodyJson = buildInnertubeRequestBody(videoId, client, visitorData)
+        val reqBuilder = Request.Builder()
             .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .header("User-Agent", client.userAgent)
@@ -554,11 +736,15 @@ class YouTubeRepository(private val context: Context? = null) {
             .header("X-YouTube-Client-Name", client.clientIdHeader)
             .header("X-YouTube-Client-Version", client.clientVersion)
             .header("Content-Type", "application/json")
-            .build()
 
+        if (!visitorData.isNullOrBlank()) {
+            reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+        }
+
+        val req = reqBuilder.build()
         logDebug("Innertube Retry Headers [${client.clientName}]: ${req.headers}")
 
-        AuraHttpClientProvider.fallbackApiClient.newCall(req).execute().use { resp ->
+        AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
             val rawBody = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 logWarn(
@@ -571,15 +757,32 @@ class YouTubeRepository(private val context: Context? = null) {
     }
 
     /**
-     * Innertube /youtubei/v1/player isteği için istemciye uygun JSON gövdesini oluşturur.
+     * Innertube /youtubei/v1/player isteği için istemciye uygun JSON gövdesini oluşturur (PO Token içermez).
      */
-    internal fun buildInnertubeRequestBody(videoId: String, client: InnertubeClient): JsonObject {
+    internal fun buildInnertubeRequestBody(
+        videoId: String,
+        client: InnertubeClient,
+        visitorData: String? = null
+    ): JsonObject {
         val clientJson = buildJsonObject {
             put("clientName", client.clientName)
             put("clientVersion", client.clientVersion)
             put("hl", "tr")
             put("gl", "TR")
+            if (!visitorData.isNullOrBlank()) {
+                put("visitorData", visitorData)
+            }
             when (client) {
+                InnertubeClient.VISIONOS -> {
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "RealityDevice14,1")
+                    put("osName", "visionOS")
+                    put("osVersion", "1.0")
+                    put("platform", "DESKTOP")
+                }
+                InnertubeClient.TVHTML5_SIMPLY_EMBEDDED -> {
+                    put("clientScreen", "EMBED")
+                }
                 InnertubeClient.ANDROID_VR -> {
                     put("deviceMake", "Oculus")
                     put("deviceModel", "Quest 3")
@@ -604,7 +807,7 @@ class YouTubeRepository(private val context: Context? = null) {
         }
         val contextJson = buildJsonObject {
             put("client", clientJson)
-            if (client == InnertubeClient.WEB_EMBEDDED) {
+            if (client == InnertubeClient.WEB_EMBEDDED || client == InnertubeClient.TVHTML5_SIMPLY_EMBEDDED) {
                 put("thirdParty", buildJsonObject { put("embedUrl", "https://www.youtube.com/") })
             }
         }
@@ -934,6 +1137,7 @@ class YouTubeRepository(private val context: Context? = null) {
 
     /**
      * Piped ve Invidious yedek API örnekleri üzerinden doğrudan progresif ses akışı çözer ve erişilebilirliğini doğrular.
+     * YouTube googlevideo URL'leri IP engeline takılabildiği için önce proxy barındıran akış URL'lerini dener.
      */
     private fun extractAudioViaFallbacks(
         videoId: String,
@@ -941,19 +1145,23 @@ class YouTubeRepository(private val context: Context? = null) {
     ): DirectAudioStream {
         for (instance in discoverPipedInstances()) {
             val streams = fetchPipedAudioStreams(instance, videoId)
-            val chosen = selectBestAudioCandidate(streams, targetBitrateKbps)
-            if (chosen != null && isDirectStreamReachable(chosen.url, "Piped:$instance")) {
-                logInfo("Piped yedeği başarılı ($instance): ${chosen.url.take(100)}")
-                return chosen
+            val ordered = orderAudioCandidates(streams, targetBitrateKbps).take(3)
+            for (candidate in ordered) {
+                if (isDirectStreamReachable(candidate.url, "Piped:$instance")) {
+                    logInfo("Piped yedeği başarılı ($instance): ${candidate.url.take(100)}")
+                    return candidate
+                }
             }
         }
 
         for (instance in discoverInvidiousInstances()) {
             val streams = fetchInvidiousAudioStreams(instance, videoId)
-            val chosen = selectBestAudioCandidate(streams, targetBitrateKbps)
-            if (chosen != null && isDirectStreamReachable(chosen.url, "Invidious:$instance")) {
-                logInfo("Invidious yedeği başarılı ($instance): ${chosen.url.take(100)}")
-                return chosen
+            val ordered = orderAudioCandidates(streams, targetBitrateKbps).take(3)
+            for (candidate in ordered) {
+                if (isDirectStreamReachable(candidate.url, "Invidious:$instance")) {
+                    logInfo("Invidious yedeği başarılı ($instance): ${candidate.url.take(100)}")
+                    return candidate
+                }
             }
         }
 
@@ -966,7 +1174,8 @@ class YouTubeRepository(private val context: Context? = null) {
     private fun extractVideoViaFallbacks(videoId: String): List<VideoResolutionOption> {
         for (instance in discoverPipedInstances()) {
             val videos = fetchPipedVideoStreams(instance, videoId)
-            if (videos.isNotEmpty() && isDirectStreamReachable(videos.first().url, "PipedVideo:$instance")) {
+            val probeCandidates = videos.sortedBy { if (it.url.contains("googlevideo.com")) 1 else 0 }.take(2)
+            if (probeCandidates.any { isDirectStreamReachable(it.url, "PipedVideo:$instance") }) {
                 logInfo("Piped video yedeği başarılı ($instance): ${videos.size} çözünürlük")
                 return videos
             }
@@ -974,7 +1183,8 @@ class YouTubeRepository(private val context: Context? = null) {
 
         for (instance in discoverInvidiousInstances()) {
             val videos = fetchInvidiousVideoStreams(instance, videoId)
-            if (videos.isNotEmpty() && isDirectStreamReachable(videos.first().url, "InvidiousVideo:$instance")) {
+            val probeCandidates = videos.sortedBy { if (it.url.contains("googlevideo.com")) 1 else 0 }.take(2)
+            if (probeCandidates.any { isDirectStreamReachable(it.url, "InvidiousVideo:$instance") }) {
                 logInfo("Invidious video yedeği başarılı ($instance): ${videos.size} çözünürlük")
                 return videos
             }
@@ -984,16 +1194,21 @@ class YouTubeRepository(private val context: Context? = null) {
     }
 
     /**
-     * Güncel Piped örnek listesini getirir.
+     * Güncel Piped örnek listesini getirir (5 dakika önbellekli).
      */
     private fun discoverPipedInstances(): List<String> {
+        val now = System.currentTimeMillis()
+        pipedInstancesCache["list"]?.let { (cached, ts) ->
+            if (now - ts < CACHE_TTL_MS && cached.isNotEmpty()) return cached
+        }
+
         val dynamic = runCatching {
             val url = "https://piped-instances.kavin.rocks/"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", AuraHttpClientProvider.USER_AGENT)
                 .build()
-            AuraHttpClientProvider.fallbackApiClient.newCall(req).execute().use { resp ->
+            AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     logWarn("Piped örnek listesi uyarısı [$url] HTTP ${resp.code}: ${body.take(400)}")
@@ -1013,20 +1228,27 @@ class YouTubeRepository(private val context: Context? = null) {
             logWarn("Piped örnek listesi alınamadı: ${err.message}")
         }.getOrDefault(emptyList())
 
-        return (PIPED_INSTANCES + dynamic).distinct().take(10)
+        val combined = (PIPED_INSTANCES + dynamic).distinct().take(8)
+        pipedInstancesCache["list"] = combined to now
+        return combined
     }
 
     /**
-     * Güncel sağlıklı Invidious örnek listesini getirir.
+     * Güncel sağlıklı Invidious örnek listesini getirir (5 dakika önbellekli).
      */
     private fun discoverInvidiousInstances(): List<String> {
+        val now = System.currentTimeMillis()
+        invidiousInstancesCache["list"]?.let { (cached, ts) ->
+            if (now - ts < CACHE_TTL_MS && cached.isNotEmpty()) return cached
+        }
+
         val dynamic = runCatching {
             val url = "https://api.invidious.io/instances.json?sort_by=health"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", AuraHttpClientProvider.USER_AGENT)
                 .build()
-            AuraHttpClientProvider.fallbackApiClient.newCall(req).execute().use { resp ->
+            AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     logWarn("Invidious örnek listesi uyarısı [$url] HTTP ${resp.code}: ${body.take(400)}")
@@ -1050,7 +1272,9 @@ class YouTubeRepository(private val context: Context? = null) {
             logWarn("Invidious örnek listesi alınamadı: ${err.message}")
         }.getOrDefault(emptyList())
 
-        return (INVIDIOUS_INSTANCES + dynamic).distinct().take(10)
+        val combined = (INVIDIOUS_INSTANCES + dynamic).distinct().take(8)
+        invidiousInstancesCache["list"] = combined to now
+        return combined
     }
 
     /**
@@ -1063,7 +1287,7 @@ class YouTubeRepository(private val context: Context? = null) {
                 .url(url)
                 .header("User-Agent", AuraHttpClientProvider.USER_AGENT)
                 .build()
-            AuraHttpClientProvider.fallbackApiClient.newCall(req).execute().use { resp ->
+            AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     logWarn("Piped ses uyarısı [$url] HTTP ${resp.code}: ${body.take(500)}")
@@ -1078,7 +1302,8 @@ class YouTubeRepository(private val context: Context? = null) {
                 buildList {
                     for (elem in arr) {
                         val item = elem.asObjectOrNull() ?: continue
-                        val streamUrl = item.optString("url").trim()
+                        val rawUrl = item.optString("url").trim()
+                        val streamUrl = if (rawUrl.startsWith("/")) "$instanceBase$rawUrl" else rawUrl
                         if (!isValidDirectMediaUrl(streamUrl)) continue
                         val rawBitrate = item.optInt("bitrate", 128000)
                         val kbps = if (rawBitrate > 1000) rawBitrate / 1000 else rawBitrate
@@ -1094,7 +1319,8 @@ class YouTubeRepository(private val context: Context? = null) {
                                 url = streamUrl,
                                 averageBitrateKbps = kbps,
                                 fileExtension = ext,
-                                mimeType = mime.ifBlank { "audio/mp4" }
+                                mimeType = mime.ifBlank { "audio/mp4" },
+                                isProxyStream = true
                             )
                         )
                     }
@@ -1115,7 +1341,7 @@ class YouTubeRepository(private val context: Context? = null) {
                 .url(url)
                 .header("User-Agent", AuraHttpClientProvider.USER_AGENT)
                 .build()
-            AuraHttpClientProvider.fallbackApiClient.newCall(req).execute().use { resp ->
+            AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     logWarn("Piped video uyarısı [$url] HTTP ${resp.code}: ${body.take(500)}")
@@ -1131,7 +1357,8 @@ class YouTubeRepository(private val context: Context? = null) {
                     for (elem in arr) {
                         val item = elem.asObjectOrNull() ?: continue
                         if (item.optBoolean("videoOnly", true)) continue
-                        val streamUrl = item.optString("url").trim()
+                        val rawUrl = item.optString("url").trim()
+                        val streamUrl = if (rawUrl.startsWith("/")) "$instanceBase$rawUrl" else rawUrl
                         if (!isValidDirectMediaUrl(streamUrl)) continue
                         val quality = item.optString("quality", "").trim()
                         if (quality.isBlank()) continue
@@ -1144,7 +1371,8 @@ class YouTubeRepository(private val context: Context? = null) {
                                 heightPx = height,
                                 url = streamUrl,
                                 fileExtension = ext,
-                                mimeType = mime.ifBlank { "video/mp4" }
+                                mimeType = mime.ifBlank { "video/mp4" },
+                                isProxyStream = true
                             )
                         )
                     }
@@ -1165,7 +1393,7 @@ class YouTubeRepository(private val context: Context? = null) {
                 .url(url)
                 .header("User-Agent", AuraHttpClientProvider.USER_AGENT)
                 .build()
-            AuraHttpClientProvider.fallbackApiClient.newCall(req).execute().use { resp ->
+            AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     logWarn("Invidious ses uyarısı [$url] HTTP ${resp.code}: ${body.take(500)}")
@@ -1197,7 +1425,8 @@ class YouTubeRepository(private val context: Context? = null) {
                                 url = resolvedUrl,
                                 averageBitrateKbps = kbps,
                                 fileExtension = ext,
-                                mimeType = mime
+                                mimeType = mime,
+                                isProxyStream = true
                             )
                         )
                     }
@@ -1218,7 +1447,7 @@ class YouTubeRepository(private val context: Context? = null) {
                 .url(url)
                 .header("User-Agent", AuraHttpClientProvider.USER_AGENT)
                 .build()
-            AuraHttpClientProvider.fallbackApiClient.newCall(req).execute().use { resp ->
+            AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     logWarn("Invidious video uyarısı [$url] HTTP ${resp.code}: ${body.take(500)}")
@@ -1249,7 +1478,8 @@ class YouTubeRepository(private val context: Context? = null) {
                                 heightPx = parseResolutionHeight(label),
                                 url = resolvedUrl,
                                 fileExtension = ext.ifBlank { "mp4" },
-                                mimeType = mime.ifBlank { "video/mp4" }
+                                mimeType = mime.ifBlank { "video/mp4" },
+                                isProxyStream = true
                             )
                         )
                     }
@@ -1279,7 +1509,33 @@ class YouTubeRepository(private val context: Context? = null) {
     }
 
     /**
-     * Aday ses akışları arasından M4A ve hedef bit hızına en yakın olanı seçer.
+     * Aday ses akışlarını önceliklendirir:
+     * 1) Doğrudan googlevideo.com yerine Piped/Invidious proxy URL'leri
+     * 2) M4A kapsayıcısı ve hedef bit hızına en yakın kalite
+     */
+    private fun orderAudioCandidates(
+        streams: List<DirectAudioStream>,
+        targetBitrateKbps: Int
+    ): List<DirectAudioStream> {
+        return streams.sortedWith(
+            compareBy<DirectAudioStream>(
+                { if (it.url.contains("googlevideo.com", ignoreCase = true)) 1 else 0 },
+                { if (it.fileExtension.equals("m4a", ignoreCase = true)) 0 else 1 },
+                { if (it.averageBitrateKbps >= targetBitrateKbps) 0 else 1 },
+                {
+                    if (it.averageBitrateKbps >= targetBitrateKbps) {
+                        it.averageBitrateKbps - targetBitrateKbps
+                    } else {
+                        -it.averageBitrateKbps
+                    }
+                }
+            )
+        )
+    }
+
+    /**
+     * Aday ses akışları arasından M4A ve hedef bit hızına en yakın olanı seçer;
+     * hedef bit hızına ulaşan akış yoksa mevcut en yüksek kaliteli akışı otomatik seçer.
      */
     private fun selectBestAudioCandidate(
         streams: List<DirectAudioStream>,
@@ -1288,8 +1544,12 @@ class YouTubeRepository(private val context: Context? = null) {
         if (streams.isEmpty()) return null
         val m4a = streams.filter { it.fileExtension.equals("m4a", ignoreCase = true) }
         val pool = m4a.ifEmpty { streams }
-        return pool.minByOrNull { abs(it.averageBitrateKbps - targetBitrateKbps) }
-            ?: pool.maxByOrNull { it.averageBitrateKbps }
+        val meetingTarget = pool.filter { it.averageBitrateKbps >= targetBitrateKbps }
+        return if (meetingTarget.isNotEmpty()) {
+            meetingTarget.minByOrNull { it.averageBitrateKbps - targetBitrateKbps }
+        } else {
+            pool.maxByOrNull { it.averageBitrateKbps }
+        }
     }
 
     /**
@@ -1301,7 +1561,7 @@ class YouTubeRepository(private val context: Context? = null) {
                 .url(url)
                 .header("Range", "bytes=0-1023")
                 .build()
-            AuraHttpClientProvider.mediaStreamClient.newCall(req).execute().use { resp ->
+            AuraHttpClientProvider.fastProxyProbeClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful || resp.code == 206) {
                     true
                 } else {

@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Aura</string>
     <string name="nav_search">Ara</string>
-    <string name="nav_player">Çalar</string>
+    <string name="nav_player">Şimdi</string>
     <string name="nav_library">Kütüphane</string>
     <string name="nav_settings">Ayarlar</string>
     <string name="search_hint">Şarkı, sanatçı veya video ara…</string>
@@ -36,8 +36,13 @@
     <string name="download_complete_title">İndirildi</string>
     <string name="download_complete_body">%1$s Aura kütüphanene kaydedildi.</string>
     <string name="download_failed">İndirme başarısız: %1$s</string>
-    <string name="download_ip_block_403">İndirme başarısız: YouTube IP engeli (403). Lütfen VPN kullanın.</string>
-    <string name="download_with_vpn">VPN İle İndir</string>
+    <string name="download_ip_block_403">İndirme başarısız. Lütfen farklı bir ağ deneyin.</string>
+    <string name="download_folder_creation_failed">Müzik klasörü oluşturulamadı. Lütfen depolama iznini kontrol edin.</string>
+    <string name="download_try_another_server">Farklı Sunucudan Dene</string>
+    <string name="settings_download_server">İndirme Sunucusu</string>
+    <string name="download_server_auto">Otomatik (YouTube + Yedekler)</string>
+    <string name="download_server_direct">Doğrudan YouTube</string>
+    <string name="download_server_proxy">Piped / Invidious</string>
     <string name="lame_failed_fallback">LAME MP3 dönüşümü başarısız veya sessiz — orijinal ses dosyası korundu.</string>
     <string name="library_title">Kütüphane</string>
     <string name="library_empty_title">Kütüphanen Boş</string>
@@ -73,6 +78,7 @@
     <string name="settings_download_location_value">Music/Aura · Movies/Aura</string>
     <string name="settings_fast_download">Hızlı İndir</string>
     <string name="settings_fast_download_desc">Doğrudan hızlı akış istemcilerini önceliklendirir ve yavaş vekilleri atlar</string>
+    <string name="settings_download_server_desc">Video ve ses akışlarının hangi sunucudan çözüleceğini seç</string>
     <string name="download_progress_with_speed">İndiriliyor %%%1$d · %2$s</string>
     <string name="settings_section_appearance">Görünüm</string>
     <string name="settings_dark_mode">Karanlık Mod</string>
@@ -93,7 +99,7 @@
     <string name="settings_section_debug_info">Hata Ayıklama Bilgisi</string>
     <string name="settings_debug_last_error_label">Son Akış Çözümleme Hatası</string>
     <string name="settings_debug_no_error">Henüz hata kaydedilmedi</string>
-    <string name="settings_debug_ip_note">HTTP 403 = IP adresi YouTube tarafından engellendi. Farklı bir ağ veya VPN deneyin.</string>
+    <string name="settings_debug_ip_note">HTTP 403 = IP adresi YouTube tarafından engellendi. Farklı bir ağ deneyin.</string>
     <string name="settings_section_about">Hakkında</string>
     <string name="settings_version">Sürüm 1.0.0</string>
     <string name="settings_about_desc">Aura; NewPipeExtractor, LAME MP3 kodlayıcı ve Media3 ExoPlayer altyapılı modern bir Material 3 müzik ve video uygulamasıdır.</string>
@@ -191,4 +197,22 @@
     <string name="player_empty_subtitle">Dinlemeye başlamak için şarkı ara veya kitaplığından bir parça seç.</string>
     <string name="player_go_to_library">Kitaplığa Git</string>
     <string name="mini_player_close">Oynatıcıyı kapat</string>
+    <string name="splash_from_lebleby">from Lebleby</string>
+    <string name="settings_copyright">from Lebleby © 2026</string>
+    <string name="settings_rate_app">Uygulamayı Puanla ⭐</string>
+    <string name="smart_mp3_quality_badge">MP3 · %1$d kbps</string>
+    <string name="smart_mp3_auto_adjusted">%1$d kbps (Mevcut en yüksek)</string>
+    <string name="sleep_timer_title">Uyku Zamanlayıcısı</string>
+    <string name="sleep_timer_subtitle">Seçilen süre sonunda oynatma duraklatılır</string>
+    <string name="sleep_timer_15m">15 dk</string>
+    <string name="sleep_timer_30m">30 dk</string>
+    <string name="sleep_timer_1h">1 saat</string>
+    <string name="sleep_timer_2h">2 saat</string>
+    <string name="sleep_timer_off">Kapat</string>
+    <string name="sleep_timer_finished">Uyku zamanlayıcısı bitti.</string>
+    <string name="settings_volume_normalization">Ses Seviyesi Eşitleme</string>
+    <string name="settings_volume_normalization_desc">Parçalar arası ses seviyesi farklarını LoudnessEnhancer ile dengeler</string>
+    <string name="qs_tile_playing">Çalıyor</string>
+    <string name="qs_tile_paused">Duraklatıldı</string>
+    <string name="download_piped_fallback_status">Piped sunucusundan indiriliyor...</string>
 </resources>

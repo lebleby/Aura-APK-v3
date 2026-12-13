@@ -93,13 +93,17 @@ class LibraryRepository(private val context: Context) {
     }
 
     /**
-     * MediaStore ses tablosundan Aura klasöründeki dosyaları sorgular.
+     * Cihazdaki TÜM ses dosyalarını MediaStore.Audio.Media.EXTERNAL_CONTENT_URI üzerinden tarar
+     * (başka uygulamalarla indirilen müzikler dahil) ve albüm kapağı URI'sini çözümler.
      */
     @Suppress("DEPRECATION")
     private fun queryMediaStoreAudio(target: MutableMap<String, DownloadedMediaItem>) {
         val projection = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.MIME_TYPE,
@@ -114,53 +118,63 @@ class LibraryRepository(private val context: Context) {
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 projection.toTypedArray(),
-                null,
+                "${MediaStore.Audio.Media.SIZE} > 0",
                 null,
                 "${MediaStore.Audio.Media.DATE_ADDED} DESC"
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
                 val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
                 val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
-                    val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                    val dateAddedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
-                    val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
-                    } else -1
+                val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                val dateAddedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
 
-                    while (cursor.moveToNext()) {
-                        val path = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else ""
-                        val rel = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
-                        if (!path.contains("/Aura/") && !rel.contains("Aura", ignoreCase = true)) continue
+                while (cursor.moveToNext()) {
+                    val path = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else ""
+                    val id = cursor.getLong(idCol)
+                    val rawDisplayName = cursor.getString(nameCol).orEmpty()
+                    val titleVal = if (titleCol >= 0) cursor.getString(titleCol).orEmpty() else ""
+                    val name = rawDisplayName.ifBlank { titleVal.ifBlank { "audio_$id" } }
+                    val rawArtist = if (artistCol >= 0) cursor.getString(artistCol).orEmpty().trim() else ""
+                    val artist = rawArtist.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                    val albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol) else -1L
+                    val size = cursor.getLong(sizeCol)
+                    val dur = cursor.getLong(durCol)
+                    val mime = cursor.getString(mimeCol) ?: "audio/mpeg"
+                    val mediaUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                    val fileObj = path.takeIf { it.isNotBlank() }?.let { File(it) }
+                    val fileUri = fileObj?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
+                    val providerUri = fileObj?.takeIf { it.exists() }?.let { toFileProviderUri(it) }
+                    val modMs = fileObj?.takeIf { it.exists() }?.lastModified()
+                        ?: if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) * 1000L else 0L
 
-                        val id = cursor.getLong(idCol)
-                        val name = cursor.getString(nameCol).orEmpty()
-                        val size = cursor.getLong(sizeCol)
-                        val dur = cursor.getLong(durCol)
-                        val mime = cursor.getString(mimeCol) ?: "audio/mpeg"
-                        val mediaUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-                        val fileObj = path.takeIf { it.isNotBlank() }?.let { File(it) }
-                        val fileUri = fileObj?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
-                        val providerUri = fileObj?.takeIf { it.exists() }?.let { toFileProviderUri(it) }
-                        val modMs = fileObj?.takeIf { it.exists() }?.lastModified()
-                            ?: if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) * 1000L else 0L
+                    val artwork = resolveArtworkUri(
+                        mediaFile = fileObj,
+                        displayName = name,
+                        albumId = albumId
+                    )
 
-                        val key = path.ifBlank { name }
-                        target[key] = DownloadedMediaItem(
-                            id = "ms_a_$id",
-                            displayName = name,
-                            filePath = path.ifBlank { mediaUri.toString() },
-                            sizeBytes = size,
-                            durationMs = dur,
-                            mediaType = MediaType.AUDIO,
-                            mimeType = mime,
-                            contentUri = providerUri ?: mediaUri,
-                            fileUri = fileUri,
-                            rmsAmplitude = rmsPrefs.getFloat(key, -1f).takeIf { it >= 0f }?.toDouble(),
-                            lastModifiedMs = modMs
-                        )
-                    }
+                    val key = path.ifBlank { "ms_a_$id" }
+                    target[key] = DownloadedMediaItem(
+                        id = "ms_a_$id",
+                        displayName = name,
+                        filePath = path.ifBlank { mediaUri.toString() },
+                        sizeBytes = size,
+                        durationMs = dur,
+                        mediaType = MediaType.AUDIO,
+                        mimeType = mime,
+                        contentUri = providerUri ?: mediaUri,
+                        fileUri = fileUri,
+                        rmsAmplitude = rmsPrefs.getFloat(key, -1f).takeIf { it >= 0f }?.toDouble(),
+                        lastModifiedMs = modMs,
+                        artistName = artist,
+                        artworkUri = artwork
+                    )
+                }
             }
         }.onFailure { err ->
             Log.w(TAG, "MediaStore audio sorgusu başarısız: ${err.message}")
@@ -221,7 +235,7 @@ class LibraryRepository(private val context: Context) {
                     val modMs = fileObj?.takeIf { it.exists() }?.lastModified()
                         ?: if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) * 1000L else 0L
 
-                    val key = path.ifBlank { name }
+                    val key = path.ifBlank { "ms_v_$id" }
                     target[key] = DownloadedMediaItem(
                         id = "ms_v_$id",
                         displayName = name,
@@ -232,7 +246,8 @@ class LibraryRepository(private val context: Context) {
                         mimeType = mime,
                         contentUri = providerUri ?: mediaUri,
                         fileUri = fileUri,
-                        lastModifiedMs = modMs
+                        lastModifiedMs = modMs,
+                        artworkUri = resolveArtworkUri(fileObj, name, -1L)
                     )
                 }
             }
@@ -256,9 +271,9 @@ class LibraryRepository(private val context: Context) {
             if (!file.isFile || file.length() == 0L) continue
             val ext = file.extension.lowercase()
             val mediaType = when (ext) {
-                "mp3", "m4a", "webm", "ogg", "aac", "wav" -> MediaType.AUDIO
+                "mp3", "m4a", "webm", "ogg", "aac", "wav", "flac" -> MediaType.AUDIO
                 "mp4", "mkv", "mov" -> MediaType.VIDEO
-                else -> defaultType
+                else -> continue
             }
             if (mediaType != defaultType && defaultType == MediaType.AUDIO && ext == "mp4") continue
 
@@ -271,6 +286,7 @@ class LibraryRepository(private val context: Context) {
                 "m4a" -> "audio/mp4"
                 "webm" -> "audio/webm"
                 "wav" -> "audio/wav"
+                "flac" -> "audio/flac"
                 "mp4" -> "video/mp4"
                 else -> if (mediaType == MediaType.AUDIO) "audio/*" else "video/*"
             }
@@ -288,9 +304,39 @@ class LibraryRepository(private val context: Context) {
                 rmsAmplitude = if (mediaType == MediaType.AUDIO) {
                     rmsPrefs.getFloat(key, -1f).takeIf { it >= 0f }?.toDouble()
                 } else null,
-                lastModifiedMs = file.lastModified()
+                lastModifiedMs = file.lastModified(),
+                artworkUri = resolveArtworkUri(file, file.name, -1L)
             )
         }
+    }
+
+    /**
+     * Yerel albüm kapağını önce yan [dosya].jpg, ardından uygulama içi aura_artwork/[dosya].jpg,
+     * son olarak MediaStore albumart URI üzerinden çözümler.
+     */
+    private fun resolveArtworkUri(
+        mediaFile: File?,
+        displayName: String,
+        albumId: Long
+    ): String? {
+        val baseName = (mediaFile?.nameWithoutExtension ?: displayName.substringBeforeLast('.')).trim()
+        if (baseName.isNotBlank()) {
+            val sibling = mediaFile?.parentFile?.let { File(it, "$baseName.jpg") }
+            if (sibling != null && sibling.exists() && sibling.length() > 0L) {
+                return Uri.fromFile(sibling).toString()
+            }
+            val internalArt = File(File(context.filesDir, "aura_artwork"), "$baseName.jpg")
+            if (internalArt.exists() && internalArt.length() > 0L) {
+                return Uri.fromFile(internalArt).toString()
+            }
+        }
+        if (albumId > 0L) {
+            return ContentUris.withAppendedId(
+                Uri.parse("content://media/external/audio/albumart"),
+                albumId
+            ).toString()
+        }
+        return null
     }
 
     /**

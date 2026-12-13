@@ -1,15 +1,22 @@
 package com.example
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.animation.doOnEnd
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,12 +26,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LibraryMusic
@@ -36,15 +47,21 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,10 +69,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -64,6 +86,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.example.data.AuraThemeType
 import com.example.ui.AuraViewModel
 import com.example.ui.components.AddToPlaylistBottomSheet
 import com.example.ui.components.CreatePlaylistDialog
@@ -71,10 +94,9 @@ import com.example.ui.components.DeletePlaylistConfirmDialog
 import com.example.ui.components.EqualizerBottomSheet
 import com.example.ui.components.FloatingMiniPlayerBar
 import com.example.ui.components.LibrarySortBottomSheet
-import com.example.ui.components.Mp3QualityBottomSheet
 import com.example.ui.components.Mp4ResolutionBottomSheet
+import com.example.ui.components.SleepTimerBottomSheet
 import com.example.ui.components.TrackInfoDialog
-import com.example.ui.screens.AuraSplashOverlay
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.OnboardingScreen
@@ -129,15 +151,49 @@ class MainActivity : AppCompatActivity() {
      * Sistem açılış ekranını kurar, kenardan kenara (edge-to-edge) görünümü etkinleştirir ve Compose ağacını başlatır.
      */
     override fun onCreate(savedInstanceState: Bundle?) {
-        val splashScreen = installSplashScreen()
-        splashScreen.setKeepOnScreenCondition { !auraViewModel.isInitialReady.value }
-        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val splashScreen = installSplashScreen()
+            splashScreen.setKeepOnScreenCondition { !auraViewModel.isInitialReady.value }
+            splashScreen.setOnExitAnimationListener { splashScreenView ->
+                ObjectAnimator.ofFloat(splashScreenView.view, View.ALPHA, 1f, 0f).apply {
+                    duration = 240L
+                    interpolator = AccelerateDecelerateInterpolator()
+                    doOnEnd { splashScreenView.remove() }
+                    start()
+                }
+            }
+        } else {
+            // Android 12 öncesi cihazlarda SplashActivity sonrası ikinci açılış ekranı oluşmaması için doğrudan ana temaya geç
+            setTheme(R.style.Theme_Aura)
+        }
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
         super.onCreate(savedInstanceState)
         handleShortcutIntent(intent)
+        @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
         setContent {
+            val windowSizeClass = calculateWindowSizeClass(this)
             val pendingShortcut by shortcutEvent.collectAsStateWithLifecycle()
             AuraAppRoot(
                 viewModel = auraViewModel,
+                windowWidthSizeClass = windowSizeClass.widthSizeClass,
                 pendingShortcut = pendingShortcut,
                 onConsumeShortcut = { _shortcutEvent.value = null }
             )
@@ -169,9 +225,11 @@ class MainActivity : AppCompatActivity() {
  * Tema, açılış animasyonu, tanıtım ekranı, gezinme, kısayol yönlendirmesi,
  * mini oynatıcı, bildirim izni, alt sayfalar ve Snackbar bildirimlerini koordine eden kök Composable.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuraAppRoot(
     viewModel: AuraViewModel,
+    windowWidthSizeClass: WindowWidthSizeClass = WindowWidthSizeClass.Compact,
     pendingShortcut: Pair<Int, String>? = null,
     onConsumeShortcut: () -> Unit = {}
 ) {
@@ -186,6 +244,7 @@ fun AuraAppRoot(
     val previewState by viewModel.previewState.collectAsStateWithLifecycle()
     val nowPlayingState by viewModel.nowPlayingState.collectAsStateWithLifecycle()
     val equalizerState by viewModel.equalizerState.collectAsStateWithLifecycle()
+    val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val favorites by viewModel.favoritesState.collectAsStateWithLifecycle()
     val favoriteKeys by viewModel.favoriteKeysState.collectAsStateWithLifecycle()
     val playlists by viewModel.playlistsState.collectAsStateWithLifecycle()
@@ -195,29 +254,52 @@ fun AuraAppRoot(
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
-    var showAuroraSplash by rememberSaveable { mutableStateOf(true) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { _ -> }
     )
 
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val runtimePermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+        onResult = { results ->
+            val audioGranted = results[Manifest.permission.READ_MEDIA_AUDIO] == true ||
+                results[Manifest.permission.READ_EXTERNAL_STORAGE] == true ||
+                results[Manifest.permission.WRITE_EXTERNAL_STORAGE] == true
+            if (audioGranted) {
+                viewModel.refreshLibrary()
+            }
+        }
+    )
+
+    val context = LocalContext.current
     LaunchedEffect(isInitialReady, settings.onboardingCompleted) {
-        if (isInitialReady && settings.onboardingCompleted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (androidx.core.content.ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (isInitialReady && settings.onboardingCompleted) {
+            val requiredPermissions = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                    add(Manifest.permission.READ_MEDIA_AUDIO)
+                } else {
+                    add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
+            }.filter { permission ->
+                ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED
+            }
+
+            if (requiredPermissions.isNotEmpty()) {
+                runtimePermissionsLauncher.launch(requiredPermissions.toTypedArray())
+            } else {
+                viewModel.refreshLibrary()
             }
         }
     }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { message ->
-            snackbarHostState.showSnackbar(message)
+            kotlinx.coroutines.withTimeoutOrNull(1000L) {
+                snackbarHostState.showSnackbar(message)
+            }
         }
     }
 
@@ -258,6 +340,25 @@ fun AuraAppRoot(
         currentDestination?.hasRoute<VideoPlayerRoute>() == true
     val showMiniPlayer = nowPlayingState.activeTrack != null && !isPlayerOrVideo
 
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        val useLightSystemBars = !settings.darkMode || settings.selectedTheme == AuraThemeType.LIGHT
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            val insetsController = WindowInsetsControllerCompat(window, view)
+            insetsController.isAppearanceLightStatusBars = useLightSystemBars
+            insetsController.isAppearanceLightNavigationBars = useLightSystemBars
+        }
+    }
+
     AuraTheme(
         selectedTheme = settings.selectedTheme,
         darkTheme = settings.darkMode
@@ -282,7 +383,10 @@ fun AuraAppRoot(
                 }
                 else -> {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val useNavigationRail = maxWidth >= 600.dp && isMainTabRoute
+                        val useNavigationRail =
+                            (windowWidthSizeClass != WindowWidthSizeClass.Compact || maxWidth >= 600.dp) &&
+                                isMainTabRoute
+                        val showBottomNav = isMainTabRoute && !useNavigationRail
 
                         Scaffold(
                             modifier = Modifier.fillMaxSize(),
@@ -290,8 +394,18 @@ fun AuraAppRoot(
                             contentWindowInsets = WindowInsets.safeDrawing,
                             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                             bottomBar = {
-                                if (showMiniPlayer || (isMainTabRoute && !useNavigationRail)) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                if (showMiniPlayer || showBottomNav) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (!showBottomNav) {
+                                                    Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    ) {
                                         AnimatedVisibility(
                                             visible = showMiniPlayer,
                                             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -313,9 +427,16 @@ fun AuraAppRoot(
                                                 onClose = viewModel::stopAndClearPlayback
                                             )
                                         }
-                                        if (isMainTabRoute && !useNavigationRail) {
+                                        if (showBottomNav) {
+                                            val navItemColors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                            )
                                             NavigationBar(
-                                                containerColor = MaterialTheme.colorScheme.surface
+                                                containerColor = MaterialTheme.colorScheme.surface,
+                                                tonalElevation = 0.dp,
+                                                windowInsets = NavigationBarDefaults.windowInsets
                                             ) {
                                                 val onSearch = currentDestination?.hasRoute<SearchRoute>() == true
                                                 val onPlayer = currentDestination?.hasRoute<PlayerRoute>() == true
@@ -335,10 +456,13 @@ fun AuraAppRoot(
                                                     icon = {
                                                         Icon(
                                                             imageVector = if (onSearch) Icons.Rounded.Search else Icons.Outlined.Search,
-                                                            contentDescription = stringResource(R.string.nav_search)
+                                                            contentDescription = stringResource(R.string.nav_search),
+                                                            modifier = Modifier.size(28.dp)
                                                         )
                                                     },
-                                                    label = { Text(stringResource(R.string.nav_search)) },
+                                                    label = null,
+                                                    alwaysShowLabel = false,
+                                                    colors = navItemColors,
                                                     modifier = Modifier.testTag("nav_tab_search")
                                                 )
 
@@ -356,10 +480,13 @@ fun AuraAppRoot(
                                                     icon = {
                                                         Icon(
                                                             imageVector = if (onPlayer) Icons.Rounded.PlayCircle else Icons.Outlined.PlayCircle,
-                                                            contentDescription = stringResource(R.string.nav_player)
+                                                            contentDescription = stringResource(R.string.nav_player),
+                                                            modifier = Modifier.size(28.dp)
                                                         )
                                                     },
-                                                    label = { Text(stringResource(R.string.nav_player)) },
+                                                    label = null,
+                                                    alwaysShowLabel = false,
+                                                    colors = navItemColors,
                                                     modifier = Modifier.testTag("nav_tab_player")
                                                 )
 
@@ -378,10 +505,13 @@ fun AuraAppRoot(
                                                     icon = {
                                                         Icon(
                                                             imageVector = if (onLibrary) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic,
-                                                            contentDescription = stringResource(R.string.nav_library)
+                                                            contentDescription = stringResource(R.string.nav_library),
+                                                            modifier = Modifier.size(28.dp)
                                                         )
                                                     },
-                                                    label = { Text(stringResource(R.string.nav_library)) },
+                                                    label = null,
+                                                    alwaysShowLabel = false,
+                                                    colors = navItemColors,
                                                     modifier = Modifier.testTag("nav_tab_library")
                                                 )
                                             }
@@ -394,6 +524,7 @@ fun AuraAppRoot(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(innerPadding)
+                                    .consumeWindowInsets(innerPadding)
                             ) {
                                 if (useNavigationRail) {
                                     NavigationRail(
@@ -478,6 +609,7 @@ fun AuraAppRoot(
                                             previewState = previewState,
                                             downloadState = downloadState,
                                             favoriteKeys = favoriteKeys,
+                                            defaultMp3Quality = settings.defaultMp3Quality,
                                             hasMiniPlayer = showMiniPlayer,
                                             onQueryChanged = viewModel::onSearchQueryChanged,
                                             onClearQuery = viewModel::clearSearchQuery,
@@ -487,11 +619,17 @@ fun AuraAppRoot(
                                             onClearAllHistory = { viewModel.clearAllSearchHistory(showToast = true) },
                                             onLoadMore = viewModel::loadNextPage,
                                             onPreviewClick = viewModel::onPreviewClicked,
-                                            onOpenMp3Sheet = viewModel::openMp3QualitySheet,
+                                            onDownloadMp3 = { track ->
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                }
+                                                viewModel.startSmartMp3Download(track)
+                                            },
                                             onOpenMp4Sheet = viewModel::openMp4ResolutionSheet,
                                             onToggleFavorite = viewModel::toggleFavoriteSearchTrack,
                                             onAddToPlaylist = viewModel::openAddToPlaylistFromSearch,
                                             onDismissDownloadBanner = viewModel::dismissDownloadBanner,
+                                            onTryAnotherServer = viewModel::retryLastFailedDownload,
                                             onOpenSettings = { navController.navigate(SettingsRoute) }
                                         )
                                     }
@@ -511,6 +649,8 @@ fun AuraAppRoot(
                                             onAddToPlaylist = viewModel::openAddToPlaylistSheet,
                                             onOpenEqualizer = viewModel::openEqualizerSheet,
                                             showBackButton = false,
+                                            sleepTimerState = sleepTimerState,
+                                            onOpenSleepTimer = viewModel::openSleepTimerSheet,
                                             onGoToLibrary = {
                                                 viewModel.refreshLibrary()
                                                 navController.navigate(LibraryRoute) {
@@ -608,6 +748,8 @@ fun AuraAppRoot(
                                             onToggleFavorite = viewModel::toggleFavoriteTrackRef,
                                             onAddToPlaylist = viewModel::openAddToPlaylistSheet,
                                             onOpenEqualizer = viewModel::openEqualizerSheet,
+                                            sleepTimerState = sleepTimerState,
+                                            onOpenSleepTimer = viewModel::openSleepTimerSheet,
                                             onGoToLibrary = {
                                                 viewModel.refreshLibrary()
                                                 navController.navigate(LibraryRoute) {
@@ -634,7 +776,9 @@ fun AuraAppRoot(
                                             onSelectUriScheme = viewModel::updateUriSchemeMode,
                                             onPlayTestTone = viewModel::playDebugTestTone,
                                             onClearSearchHistory = { viewModel.clearAllSearchHistory(showToast = true) },
-                                            onToggleFastDownload = viewModel::updateFastDownloadEnabled
+                                            onToggleFastDownload = viewModel::updateFastDownloadEnabled,
+                                            onSelectDownloadServerMode = viewModel::updateDownloadServerMode,
+                                            onToggleVolumeNormalization = viewModel::updateVolumeNormalizationEnabled
                                         )
                                     }
 
@@ -651,21 +795,6 @@ fun AuraAppRoot(
                                     }
                                 }
                             }
-                        }
-
-                        // MP3 Kalite Seçim Alt Sayfası
-                        sheetsState.mp3TargetTrack?.let { track ->
-                            Mp3QualityBottomSheet(
-                                track = track,
-                                defaultQuality = settings.defaultMp3Quality,
-                                onDismiss = viewModel::dismissMp3QualitySheet,
-                                onConfirmDownload = { quality ->
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                    viewModel.startMp3Download(track, quality)
-                                }
-                            )
                         }
 
                         // MP4 Video Çözünürlük Seçim Alt Sayfası
@@ -701,6 +830,16 @@ fun AuraAppRoot(
                                 onToggleEnabled = viewModel::toggleEqualizerEnabled,
                                 onSelectPreset = viewModel::selectEqualizerPreset,
                                 onBandLevelChange = viewModel::setEqualizerBandLevel
+                            )
+                        }
+
+                        // Uyku Zamanlayıcısı Alt Sayfası
+                        if (sheetsState.showSleepTimerSheet) {
+                            SleepTimerBottomSheet(
+                                sleepTimerState = sleepTimerState,
+                                onDismiss = viewModel::dismissSleepTimerSheet,
+                                onSelectDurationMinutes = viewModel::startSleepTimer,
+                                onTurnOff = viewModel::cancelSleepTimer
                             )
                         }
 
@@ -753,12 +892,6 @@ fun AuraAppRoot(
                     }
                 }
             }
-
-            // Aurora giriş animasyonu katmanı (kıvrımlı nota + Aurora yazısı, yumuşak fade-out)
-            AuraSplashOverlay(
-                visible = showAuroraSplash,
-                onFinished = { showAuroraSplash = false }
-            )
         }
     }
 }

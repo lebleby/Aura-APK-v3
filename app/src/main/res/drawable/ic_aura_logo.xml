@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Derin siyah arka plan (#0A0806) -->
+    <path
+        android:fillColor="#0A0806"
+        android:pathData="M0,0 L108,0 L108,108 L0,108 Z" />
+    <!-- Sol krem-beyaz Aura dalga formu (#F5F0E8) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,60 C26.5,60 28,47 31.5,47 C35,47 36,73 39.5,73 C41.75,73 43.88,63.5 46.19,54"
+        android:strokeWidth="6.0"
+        android:strokeColor="#F5F0E8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Yalnızca tek bir dalga tepesinde zarif altın vurgu (#D4A857) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M46.19,54 C48.5,44.5 51,35 54,35 C57,35 59.5,44.5 61.81,54"
+        android:strokeWidth="6.0"
+        android:strokeColor="#D4A857"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Sağ krem-beyaz Aura dalga formu (#F5F0E8) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M61.81,54 C64.12,63.5 66.25,73 68.5,73 C72,73 73,47 76.5,47 C80,47 81.5,60 84,60"
+        android:strokeWidth="6.0"
+        android:strokeColor="#F5F0E8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

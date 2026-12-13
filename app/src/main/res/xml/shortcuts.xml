@@ -9,7 +9,7 @@
         <intent
             android:action="com.example.ACTION_OPEN_SEARCH"
             android:targetClass="com.example.MainActivity"
-            android:targetPackage="com.aistudio.aura.zkmqxp" />
+            android:targetPackage="com.aistudio.aura.zwcyty" />
     </shortcut>
     <shortcut
         android:enabled="true"
@@ -20,6 +20,6 @@
         <intent
             android:action="com.example.ACTION_OPEN_LIBRARY"
             android:targetClass="com.example.MainActivity"
-            android:targetPackage="com.aistudio.aura.zkmqxp" />
+            android:targetPackage="com.aistudio.aura.zwcyty" />
     </shortcut>
 </shortcuts>

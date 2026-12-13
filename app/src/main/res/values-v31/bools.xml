@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ cihazlarda doğrudan sistem SplashScreen API ile MainActivity başlatılır -->
+    <bool name="is_legacy_splash_enabled">false</bool>
+    <bool name="is_modern_launcher_enabled">true</bool>
+</resources>

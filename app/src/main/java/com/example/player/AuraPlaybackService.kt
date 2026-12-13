@@ -1,6 +1,8 @@
 package com.example.player
 
+import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
@@ -35,6 +37,9 @@ class AuraPlaybackService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
     private var fallbackPlayer: ExoPlayer? = null
+
+    @Volatile
+    private var suppressNotificationOnSleepPause: Boolean = false
 
     private val headphoneDetector = HeadphoneClickDetector(
         scope = serviceScope,
@@ -147,6 +152,38 @@ class AuraPlaybackService : MediaSessionService() {
     }
 
     /**
+     * Uyku zamanlayıcısı bittiğinde oynatmayı duraklatır ve kilit ekranı/bildirim tepsisi medya bildirimini kaldırır.
+     */
+    fun pauseAndDismissNotification() {
+        suppressNotificationOnSleepPause = true
+        mediaSession?.player?.let { player ->
+            runCatching {
+                player.playWhenReady = false
+                player.pause()
+            }
+        }
+        runCatching {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+            nm?.activeNotifications
+                ?.filter { it.notification.channelId == DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID }
+                ?.forEach { nm.cancel(it.id) }
+        }
+    }
+
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        if (session.player.isPlaying) {
+            suppressNotificationOnSleepPause = false
+        }
+        if (suppressNotificationOnSleepPause && !session.player.isPlaying) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            return
+        }
+        super.onUpdateNotification(session, startInForegroundRequired)
+    }
+
+    /**
      * İleri/geri atlama komutlarını kuyruk mantığıyla uyumlu çalışan ForwardingPlayer ile sarar.
      */
     private fun wrapPlayer(delegate: Player): Player {
@@ -189,6 +226,13 @@ class AuraPlaybackService : MediaSessionService() {
             override fun seekToPreviousMediaItem() {
                 if (!AuraPlaybackBridge.skipPrevious()) super.seekToPreviousMediaItem()
             }
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = mediaSession?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+            stopSelf()
         }
     }
 

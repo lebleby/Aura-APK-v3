@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Aura</string>
     <string name="nav_search">Buscar</string>
-    <string name="nav_player">Reproductor</string>
+    <string name="nav_player">Ahora</string>
     <string name="nav_library">Biblioteca</string>
     <string name="nav_settings">Ajustes</string>
     <string name="search_hint">Buscar canciones, artistas, videos…</string>
@@ -88,7 +88,7 @@
     <string name="settings_section_debug_info">Información de depuración</string>
     <string name="settings_debug_last_error_label">Último error de extracción</string>
     <string name="settings_debug_no_error">Ninguno registrado aún</string>
-    <string name="settings_debug_ip_note">HTTP 403 = IP bloqueada por YouTube. Prueba otra red o una VPN.</string>
+    <string name="settings_debug_ip_note">HTTP 403 = IP bloqueada por YouTube. Prueba otra red.</string>
     <string name="settings_section_about">Acerca de</string>
     <string name="settings_version">Versión 1.0.0</string>
     <string name="settings_about_desc">Aura es un reproductor y descargador Material 3 impulsado por NewPipeExtractor, LAME MP3 y Media3 ExoPlayer.</string>
@@ -182,4 +182,22 @@
     <string name="player_empty_subtitle">Busca canciones o elige una pista de tu biblioteca para empezar.</string>
     <string name="player_go_to_library">Ir a la Biblioteca</string>
     <string name="mini_player_close">Cerrar reproductor</string>
+    <string name="splash_from_lebleby">from Lebleby</string>
+    <string name="settings_copyright">from Lebleby © 2026</string>
+    <string name="settings_rate_app">Calificar app ⭐</string>
+    <string name="smart_mp3_quality_badge">MP3 · %1$d kbps</string>
+    <string name="smart_mp3_auto_adjusted">%1$d kbps (Máx. disponible)</string>
+    <string name="sleep_timer_title">Temporizador</string>
+    <string name="sleep_timer_subtitle">La reproducción se pausará al finalizar</string>
+    <string name="sleep_timer_15m">15 min</string>
+    <string name="sleep_timer_30m">30 min</string>
+    <string name="sleep_timer_1h">1 hora</string>
+    <string name="sleep_timer_2h">2 horas</string>
+    <string name="sleep_timer_off">Desactivar</string>
+    <string name="sleep_timer_finished">El temporizador ha finalizado.</string>
+    <string name="settings_volume_normalization">Normalización de volumen</string>
+    <string name="settings_volume_normalization_desc">Equilibra el volumen entre pistas con LoudnessEnhancer</string>
+    <string name="qs_tile_playing">Reproduciendo</string>
+    <string name="qs_tile_paused">Pausado</string>
+    <string name="download_piped_fallback_status">Descargando desde el servidor Piped...</string>
 </resources>

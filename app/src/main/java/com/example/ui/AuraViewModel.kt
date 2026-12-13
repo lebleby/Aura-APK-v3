@@ -9,6 +9,8 @@ import com.example.data.AuraPlaylist
 import com.example.data.AuraThemeType
 import com.example.data.AuraTrackRef
 import com.example.data.CollectionsRepository
+import com.example.data.DownloadProgressState
+import com.example.data.DownloadServerMode
 import com.example.data.DownloadedMediaItem
 import com.example.data.LibraryFilterTab
 import com.example.data.LibraryRepository
@@ -24,10 +26,12 @@ import com.example.data.YouTubeRepository
 import com.example.data.YouTubeTrackResult
 import com.example.data.toTrackRef
 import com.example.player.AuraPlayerController
+import com.example.player.AuraSleepTimerManager
 import com.example.player.EqualizerPreset
 import com.example.player.EqualizerUiState
 import com.example.player.NowPlayingState
 import com.example.player.PlaybackSourceType
+import com.example.player.SleepTimerUiState
 import com.example.settings.AuraSettingsState
 import com.example.settings.SettingsPreferences
 import kotlinx.coroutines.Job
@@ -64,7 +68,6 @@ data class SearchUiState(
  * İndirme alt sayfaları, sıralama, ekolayzır ve çalma listesi diyalog durumlarını yöneten UI durumu.
  */
 data class ActionSheetsUiState(
-    val mp3TargetTrack: YouTubeTrackResult? = null,
     val mp4TargetTrack: YouTubeTrackResult? = null,
     val mp4Resolutions: List<VideoResolutionOption> = emptyList(),
     val isLoadingMp4Resolutions: Boolean = false,
@@ -72,7 +75,8 @@ data class ActionSheetsUiState(
     val showCreatePlaylistDialog: Boolean = false,
     val deleteConfirmPlaylist: AuraPlaylist? = null,
     val showLibrarySortSheet: Boolean = false,
-    val showEqualizerSheet: Boolean = false
+    val showEqualizerSheet: Boolean = false,
+    val showSleepTimerSheet: Boolean = false
 )
 
 /**
@@ -146,6 +150,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     val libraryPlayerState = playerController.libraryState
     val nowPlayingState: StateFlow<NowPlayingState> = playerController.nowPlayingState
     val equalizerState: StateFlow<EqualizerUiState> = playerController.equalizerManager.state
+    val sleepTimerState: StateFlow<SleepTimerUiState> = AuraSleepTimerManager.state
     val lastStreamExtractionError: StateFlow<String?> = YouTubeRepository.lastStreamExtractionError
 
     private val _searchState = MutableStateFlow(SearchUiState())
@@ -221,6 +226,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private var suggestionJob: Job? = null
     private var activeVideoItem: DownloadedMediaItem? = null
     private var streamPlaybackJob: Job? = null
+    private var lastFailedMp3: Pair<YouTubeTrackResult, Mp3Quality>? = null
+    private var lastFailedMp4: Pair<YouTubeTrackResult, VideoResolutionOption>? = null
 
     init {
         viewModelScope.launch {
@@ -231,11 +238,17 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 presetIndex = initialSettings.eqPresetIndex,
                 bandLevelsMb = initialSettings.eqBandLevelsMb
             )
+            playerController.volumeNormalizer.setEnabled(initialSettings.volumeNormalizationEnabled)
             _isInitialReady.value = true
         }
         viewModelScope.launch {
             playerController.errorMessages.collect { err ->
                 _snackbarEvents.tryEmit(err)
+            }
+        }
+        viewModelScope.launch {
+            AuraSleepTimerManager.timerFinishedEvents.collect {
+                _snackbarEvents.tryEmit(appContext.getString(R.string.sleep_timer_finished))
             }
         }
         playerController.onQueueTrackSwitchRequested = { track, index, queue, sourceType ->
@@ -431,7 +444,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 youTubeRepository.extractDirectAudioStream(
                     videoWatchUrl = track.videoWatchUrl,
-                    targetBitrateKbps = settingsState.value.defaultMp3Quality.kbps
+                    targetBitrateKbps = settingsState.value.defaultMp3Quality.kbps,
+                    fastMode = settingsState.value.fastDownloadEnabled,
+                    serverMode = settingsState.value.downloadServerMode
                 )
             }.onSuccess { directStream ->
                 playerController.startPreviewStream(
@@ -470,41 +485,39 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * MP3 kalite seçimi alt sayfasını açar.
+     * Ayarlardaki varsayılan kaliteyi kullanarak alt sayfa açmadan akıllı MP3 indirmeyi başlatır.
      */
-    fun openMp3QualitySheet(track: YouTubeTrackResult) {
-        _sheetsState.value = _sheetsState.value.copy(mp3TargetTrack = track)
-    }
-
-    /**
-     * MP3 kalite seçimi alt sayfasını kapatır.
-     */
-    fun dismissMp3QualitySheet() {
-        _sheetsState.value = _sheetsState.value.copy(mp3TargetTrack = null)
+    fun startSmartMp3Download(track: YouTubeTrackResult) {
+        startMp3Download(track, settingsState.value.defaultMp3Quality)
     }
 
     /**
      * Seçilen bit hızında MP3 indirme ve LAME dönüştürme işlemini başlatır.
      */
     fun startMp3Download(track: YouTubeTrackResult, quality: Mp3Quality) {
-        dismissMp3QualitySheet()
         viewModelScope.launch {
             val previewUrl = playerController.getCurrentPreviewStreamUrl(track.videoWatchUrl)
             val isFast = settingsState.value.fastDownloadEnabled
+            val serverMode = settingsState.value.downloadServerMode
             val result = downloadManager.downloadAudioAsMp3(
                 track = track,
                 quality = quality,
                 fastDownload = isFast,
-                reuseStreamUrl = previewUrl
+                reuseStreamUrl = previewUrl,
+                serverMode = serverMode
             )
             when (result) {
-                is com.example.data.DownloadProgressState.Completed -> {
+                is DownloadProgressState.Completed -> {
+                    lastFailedMp3 = null
+                    lastFailedMp4 = null
                     refreshLibrary()
                     val msg = result.warningMessage
                         ?: appContext.getString(R.string.download_complete_body, result.title)
                     _snackbarEvents.tryEmit(msg)
                 }
-                is com.example.data.DownloadProgressState.Failed -> {
+                is DownloadProgressState.Failed -> {
+                    lastFailedMp3 = track to quality
+                    lastFailedMp4 = null
                     val msg = if (result.errorMessage == YouTubeRepository.IP_BLOCKED_TURKISH_MESSAGE) {
                         result.errorMessage
                     } else {
@@ -529,9 +542,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching {
                 val isFast = settingsState.value.fastDownloadEnabled
+                val serverMode = settingsState.value.downloadServerMode
                 youTubeRepository.extractAvailableVideoStreams(
                     videoWatchUrl = track.videoWatchUrl,
-                    fastMode = isFast
+                    fastMode = isFast,
+                    serverMode = serverMode
                 )
             }.onSuccess { options ->
                 _sheetsState.value = _sheetsState.value.copy(
@@ -577,19 +592,25 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         dismissMp4ResolutionSheet()
         viewModelScope.launch {
             val isFast = settingsState.value.fastDownloadEnabled
+            val serverMode = settingsState.value.downloadServerMode
             val result = downloadManager.downloadVideoAsMp4(
                 track = track,
                 option = option,
-                fastDownload = isFast
+                fastDownload = isFast,
+                serverMode = serverMode
             )
             when (result) {
-                is com.example.data.DownloadProgressState.Completed -> {
+                is DownloadProgressState.Completed -> {
+                    lastFailedMp3 = null
+                    lastFailedMp4 = null
                     refreshLibrary()
                     _snackbarEvents.tryEmit(
                         appContext.getString(R.string.download_complete_body, result.title)
                     )
                 }
-                is com.example.data.DownloadProgressState.Failed -> {
+                is DownloadProgressState.Failed -> {
+                    lastFailedMp4 = track to option
+                    lastFailedMp3 = null
                     _snackbarEvents.tryEmit(result.errorMessage)
                 }
                 else -> Unit
@@ -598,9 +619,72 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Başarısız olan son indirmeyi farklı sunucu (Piped/Invidious + yedek istemci zinciri) ile yeniden dener.
+     */
+    fun retryLastFailedDownload() {
+        val mp3Pair = lastFailedMp3
+        val mp4Pair = lastFailedMp4
+        if (mp3Pair == null && mp4Pair == null) {
+            dismissDownloadBanner()
+            return
+        }
+        viewModelScope.launch {
+            if (mp3Pair != null) {
+                val (track, quality) = mp3Pair
+                YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
+                val result = downloadManager.downloadAudioAsMp3(
+                    track = track,
+                    quality = quality,
+                    fastDownload = false,
+                    reuseStreamUrl = null,
+                    serverMode = DownloadServerMode.PROXY_FALLBACK
+                )
+                when (result) {
+                    is DownloadProgressState.Completed -> {
+                        lastFailedMp3 = null
+                        refreshLibrary()
+                        val msg = result.warningMessage
+                            ?: appContext.getString(R.string.download_complete_body, result.title)
+                        _snackbarEvents.tryEmit(msg)
+                    }
+                    is DownloadProgressState.Failed -> {
+                        _snackbarEvents.tryEmit(result.errorMessage)
+                    }
+                    else -> Unit
+                }
+            } else if (mp4Pair != null) {
+                val (track, option) = mp4Pair
+                YouTubeRepository.invalidateCachedStreams(track.videoWatchUrl)
+                val result = downloadManager.downloadVideoAsMp4(
+                    track = track,
+                    option = option,
+                    fastDownload = false,
+                    serverMode = DownloadServerMode.PROXY_FALLBACK,
+                    forceProxyResolve = true
+                )
+                when (result) {
+                    is DownloadProgressState.Completed -> {
+                        lastFailedMp4 = null
+                        refreshLibrary()
+                        _snackbarEvents.tryEmit(
+                            appContext.getString(R.string.download_complete_body, result.title)
+                        )
+                    }
+                    is DownloadProgressState.Failed -> {
+                        _snackbarEvents.tryEmit(result.errorMessage)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    /**
      * İndirme durum bandını sıfırlar.
      */
     fun dismissDownloadBanner() {
+        lastFailedMp3 = null
+        lastFailedMp4 = null
         downloadManager.resetDownloadState()
     }
 
@@ -1133,6 +1217,55 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsPrefs.setFastDownloadEnabled(enabled)
         }
+    }
+
+    /**
+     * İndirme sunucusu modunu (Otomatik / Doğrudan YouTube / Piped-Invidious) günceller.
+     */
+    fun updateDownloadServerMode(mode: DownloadServerMode) {
+        viewModelScope.launch {
+            settingsPrefs.setDownloadServerMode(mode)
+        }
+    }
+
+    /**
+     * LoudnessEnhancer tabanlı ses seviyesi eşitlemeyi açıp kapatır ve DataStore'a kaydeder.
+     */
+    fun updateVolumeNormalizationEnabled(enabled: Boolean) {
+        playerController.volumeNormalizer.setEnabled(enabled)
+        viewModelScope.launch {
+            settingsPrefs.setVolumeNormalizationEnabled(enabled)
+        }
+    }
+
+    /**
+     * Uyku zamanlayıcısı alt sayfasını açar.
+     */
+    fun openSleepTimerSheet() {
+        _sheetsState.value = _sheetsState.value.copy(showSleepTimerSheet = true)
+    }
+
+    /**
+     * Uyku zamanlayıcısı alt sayfasını kapatır.
+     */
+    fun dismissSleepTimerSheet() {
+        _sheetsState.value = _sheetsState.value.copy(showSleepTimerSheet = false)
+    }
+
+    /**
+     * Belirtilen dakika süresiyle uyku zamanlayıcısını başlatır ve alt sayfayı kapatır.
+     */
+    fun startSleepTimer(minutes: Int) {
+        dismissSleepTimerSheet()
+        AuraSleepTimerManager.startTimer(appContext, minutes)
+    }
+
+    /**
+     * Aktif uyku zamanlayıcısını kapatır ve alt sayfayı kapatır.
+     */
+    fun cancelSleepTimer() {
+        dismissSleepTimerSheet()
+        AuraSleepTimerManager.cancelTimer(appContext)
     }
 
     /**

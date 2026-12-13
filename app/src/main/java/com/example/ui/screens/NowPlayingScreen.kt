@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -58,12 +60,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.AuraTrackRef
+import com.example.player.AuraSleepTimerFormatter
 import com.example.player.NowPlayingState
 import com.example.player.PlaybackSourceType
+import com.example.player.SleepTimerUiState
 import com.example.ui.components.AuraFormatters
 import com.example.ui.components.FavoriteHeartButton
 
@@ -86,7 +91,9 @@ fun NowPlayingScreen(
     onOpenEqualizer: () -> Unit,
     modifier: Modifier = Modifier,
     showBackButton: Boolean = true,
-    onGoToLibrary: () -> Unit = {}
+    onGoToLibrary: () -> Unit = {},
+    sleepTimerState: SleepTimerUiState = SleepTimerUiState(),
+    onOpenSleepTimer: () -> Unit = {}
 ) {
     BackHandler(enabled = showBackButton, onBack = onBack)
 
@@ -200,6 +207,58 @@ fun NowPlayingScreen(
                         Icon(
                             imageVector = Icons.Rounded.Equalizer,
                             contentDescription = stringResource(R.string.equalizer_title)
+                        )
+                    }
+                }
+
+                // Sağ üst köşe Uyku Zamanlayıcısı (Ay ikonu + aktifken parlama ve altında geri sayım)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (sleepTimerState.isActive) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                        } else {
+                            MaterialTheme.colorScheme.background.copy(alpha = 0f)
+                        },
+                        border = if (sleepTimerState.isActive) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                        } else {
+                            null
+                        },
+                        shadowElevation = if (sleepTimerState.isActive) 6.dp else 0.dp
+                    ) {
+                        IconButton(
+                            onClick = onOpenSleepTimer,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("now_playing_sleep_timer_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bedtime,
+                                contentDescription = stringResource(R.string.sleep_timer_title),
+                                tint = if (sleepTimerState.isActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        }
+                    }
+                    if (sleepTimerState.isActive && sleepTimerState.remainingSeconds > 0L) {
+                        Text(
+                            text = AuraSleepTimerFormatter.formatCountdown(sleepTimerState.remainingSeconds),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .testTag("now_playing_sleep_timer_countdown")
                         )
                     }
                 }

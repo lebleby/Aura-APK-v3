@@ -1,11 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
@@ -33,15 +26,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -49,86 +39,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-/**
- * Uygulama açılışında 1–1.3 saniye boyunca derin siyah (#0A0806) arka plan üzerinde
- * lüks altın nota ikonunu (#D4A857 / #F0C674) ve krem-beyaz "Aura" yazısını gösteren giriş ekranı katmanı.
- */
-@Composable
-fun AuraSplashOverlay(
-    visible: Boolean,
-    onFinished: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val scale = remember { Animatable(0.86f) }
-
-    LaunchedEffect(visible) {
-        if (visible) {
-            scale.animateTo(
-                targetValue = 1.0f,
-                animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing)
-            )
-            delay(550L)
-            onFinished()
-        }
-    }
-
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(150)),
-        exit = fadeOut(tween(420)),
-        modifier = modifier
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF0A0806))
-                .testTag("aura_splash_overlay"),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.scale(scale.value)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(30.dp),
-                    color = Color(0xFF0A0806),
-                    shadowElevation = 20.dp,
-                    border = BorderStroke(
-                        width = 1.5.dp,
-                        brush = Brush.linearGradient(
-                            listOf(
-                                Color(0xFFD4A857).copy(alpha = 0.78f),
-                                Color(0xFFF0C674).copy(alpha = 0.78f)
-                            )
-                        )
-                    ),
-                    modifier = Modifier.size(124.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.aura_gold_icon),
-                        contentDescription = stringResource(R.string.app_name),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Spacer(Modifier.height(22.dp))
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.displaySmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp
-                    ),
-                    color = Color(0xFFF5F0E8)
-                )
-            }
-        }
-    }
-}
 
 private data class OnboardingSlideData(
     val imageRes: Int,

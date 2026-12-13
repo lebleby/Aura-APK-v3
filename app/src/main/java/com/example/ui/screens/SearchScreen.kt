@@ -2,23 +2,29 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -31,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NorthWest
@@ -66,11 +71,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -79,13 +85,13 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.DownloadProgressState
+import com.example.data.Mp3Quality
 import com.example.data.YouTubeTrackResult
 import com.example.player.PreviewPlayerState
 import com.example.ui.SearchUiState
 import com.example.ui.components.AuraFormatters
 import com.example.ui.components.DownloadProgressBanner
 import com.example.ui.components.FavoriteHeartButton
-import com.example.ui.theme.LocalAuraThemeExtras
 
 /**
  * YouTube arama çubuğu, arama geçmişi, canlı öneriler, sonsuz sayfalama, favori ve çalma listesi eylemlerini içeren ana ekran.
@@ -97,6 +103,7 @@ fun SearchScreen(
     previewState: PreviewPlayerState,
     downloadState: DownloadProgressState,
     favoriteKeys: Set<String>,
+    defaultMp3Quality: Mp3Quality = Mp3Quality.Q192,
     hasMiniPlayer: Boolean,
     onQueryChanged: (String) -> Unit,
     onClearQuery: () -> Unit,
@@ -106,11 +113,12 @@ fun SearchScreen(
     onClearAllHistory: () -> Unit,
     onLoadMore: () -> Unit,
     onPreviewClick: (YouTubeTrackResult) -> Unit,
-    onOpenMp3Sheet: (YouTubeTrackResult) -> Unit,
+    onDownloadMp3: (YouTubeTrackResult) -> Unit,
     onOpenMp4Sheet: (YouTubeTrackResult) -> Unit,
     onToggleFavorite: (YouTubeTrackResult) -> Unit,
     onAddToPlaylist: (YouTubeTrackResult) -> Unit,
     onDismissDownloadBanner: () -> Unit,
+    onTryAnotherServer: () -> Unit = {},
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -144,40 +152,73 @@ fun SearchScreen(
         }
     }
 
-    val themeExtras = LocalAuraThemeExtras.current
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        isSearchFocused = false
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                    }
+                )
+            }
     ) {
-        // Üst başlık: Aura logosu ve Ayarlar dişli ikonu
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp)
+        ) {
+        // Üst başlık: Birleşik Aura logosu, akıllı MP3 kalite göstergesi ve Ayarlar dişli ikonu
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(themeExtras.accentGradient)),
-                contentAlignment = Alignment.Center
+            Surface(
+                shape = CircleShape,
+                shadowElevation = 3.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.size(36.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(20.dp)
+                Image(
+                    painter = painterResource(id = R.drawable.ic_aura_logo),
+                    contentDescription = stringResource(R.string.app_name),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Text(
                 text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.headlineMedium,
                 modifier = Modifier.weight(1f)
             )
+            Surface(
+                onClick = onOpenSettings,
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shadowElevation = 1.dp,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .testTag("smart_mp3_quality_indicator")
+            ) {
+                Text(
+                    text = stringResource(R.string.smart_mp3_quality_badge, defaultMp3Quality.kbps),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
             IconButton(
                 onClick = onOpenSettings,
                 modifier = Modifier
@@ -241,7 +282,7 @@ fun SearchScreen(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surface,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surface,
@@ -264,9 +305,11 @@ fun SearchScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
                     .heightIn(max = 300.dp)
                     .testTag("search_history_card"),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),
@@ -375,9 +418,11 @@ fun SearchScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
                     .heightIn(max = 300.dp)
                     .testTag("search_suggestions_card"),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),
@@ -444,7 +489,8 @@ fun SearchScreen(
         // İndirme Durum Bandı
         DownloadProgressBanner(
             state = downloadState,
-            onDismiss = onDismissDownloadBanner
+            onDismiss = onDismissDownloadBanner,
+            onTryAnotherServer = onTryAnotherServer
         )
 
         // Ana içerik alanı (Yükleniyor / Boş Durum / Sonuç Listesi)
@@ -483,7 +529,7 @@ fun SearchScreen(
                             start = 16.dp,
                             end = 16.dp,
                             top = 12.dp,
-                            bottom = if (hasMiniPlayer) 24.dp else 20.dp
+                            bottom = (if (hasMiniPlayer) 24.dp else 20.dp) + navBarBottom
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
@@ -502,7 +548,7 @@ fun SearchScreen(
                                 isPreviewPlaying = isActivePreview && previewState.isPlaying,
                                 isPreviewBuffering = isActivePreview && previewState.isBuffering,
                                 isFavorite = track.videoWatchUrl in favoriteKeys,
-                                onCardClick = { onOpenMp3Sheet(track) },
+                                onCardClick = { onDownloadMp3(track) },
                                 onPreviewClick = { onPreviewClick(track) },
                                 onDownloadVideoClick = { onOpenMp4Sheet(track) },
                                 onToggleFavorite = { onToggleFavorite(track) },
@@ -537,6 +583,7 @@ fun SearchScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -547,30 +594,24 @@ fun SearchScreen(
 private fun SearchEmptyHeroState(modifier: Modifier = Modifier) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier.padding(horizontal = 32.dp)
+        modifier = modifier.padding(horizontal = 24.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(88.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                            MaterialTheme.colorScheme.surface
-                        )
-                    )
-                ),
-            contentAlignment = Alignment.Center
+        Surface(
+            shape = CircleShape,
+            shadowElevation = 6.dp,
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.size(92.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(44.dp)
+            Image(
+                painter = painterResource(id = R.drawable.ic_aura_logo),
+                contentDescription = stringResource(R.string.app_name),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
             )
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(24.dp))
         Text(
             text = stringResource(R.string.search_empty_title),
             style = MaterialTheme.typography.titleLarge,
@@ -581,7 +622,8 @@ private fun SearchEmptyHeroState(modifier: Modifier = Modifier) {
             text = stringResource(R.string.search_empty_subtitle),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 360.dp)
         )
     }
 }
@@ -608,11 +650,14 @@ private fun SearchTrackCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onCardClick,
                 onLongClick = onAddToPlaylist
             )
             .testTag("search_result_card_${track.id}"),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),

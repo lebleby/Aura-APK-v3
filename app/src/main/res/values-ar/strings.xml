@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Aura</string>
     <string name="nav_search">بحث</string>
-    <string name="nav_player">المشغّل</string>
+    <string name="nav_player">الآن</string>
     <string name="nav_library">المكتبة</string>
     <string name="nav_settings">الإعدادات</string>
     <string name="search_hint">ابحث عن أغنية أو فنان أو فيديو…</string>
@@ -88,7 +88,7 @@
     <string name="settings_section_debug_info">معلومات التصحيح</string>
     <string name="settings_debug_last_error_label">آخر خطأ في استخراج البث</string>
     <string name="settings_debug_no_error">لم يتم تسجيل أي خطأ بعد</string>
-    <string name="settings_debug_ip_note">HTTP 403 = تم حظر عنوان IP بواسطة YouTube. جرّب شبكة أخرى أو VPN.</string>
+    <string name="settings_debug_ip_note">HTTP 403 = تم حظر عنوان IP بواسطة YouTube. جرّب شبكة أخرى.</string>
     <string name="settings_section_about">حول التطبيق</string>
     <string name="settings_version">الإصدار 1.0.0</string>
     <string name="settings_about_desc">تطبيق Aura لاكتشاف الصوت والفيديو بتصميم Material 3 مدعوم بـ NewPipeExtractor و LAME MP3 و Media3 ExoPlayer.</string>
@@ -182,4 +182,22 @@
     <string name="player_empty_subtitle">ابحث عن الأغاني أو اختر مقطعاً من مكتبتك لبدء الاستماع.</string>
     <string name="player_go_to_library">الانتقال إلى المكتبة</string>
     <string name="mini_player_close">إغلاق المشغل</string>
+    <string name="splash_from_lebleby">from Lebleby</string>
+    <string name="settings_copyright">from Lebleby © 2026</string>
+    <string name="settings_rate_app">قيّم التطبيق ⭐</string>
+    <string name="smart_mp3_quality_badge">MP3 · %1$d kbps</string>
+    <string name="smart_mp3_auto_adjusted">%1$d kbps (أعلى جودة متاحة)</string>
+    <string name="sleep_timer_title">مؤقت النوم</string>
+    <string name="sleep_timer_subtitle">سيتوقف التشغيل مؤقتاً عند انتهاء الوقت</string>
+    <string name="sleep_timer_15m">15 دقيقة</string>
+    <string name="sleep_timer_30m">30 دقيقة</string>
+    <string name="sleep_timer_1h">ساعة واحدة</string>
+    <string name="sleep_timer_2h">ساعتان</string>
+    <string name="sleep_timer_off">إيقاف</string>
+    <string name="sleep_timer_finished">انتهى مؤقت النوم.</string>
+    <string name="settings_volume_normalization">توحيد مستوى الصوت</string>
+    <string name="settings_volume_normalization_desc">يوازن مستوى الصوت بين المقاطع عبر LoudnessEnhancer</string>
+    <string name="qs_tile_playing">قيد التشغيل</string>
+    <string name="qs_tile_paused">متوقف مؤقتاً</string>
+    <string name="download_piped_fallback_status">جاري التنزيل من خادم Piped...</string>
 </resources>

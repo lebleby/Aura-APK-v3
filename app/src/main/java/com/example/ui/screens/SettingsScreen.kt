@@ -10,12 +10,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,13 +32,16 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,16 +67,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AuraThemeType
+import com.example.data.DownloadServerMode
 import com.example.data.Mp3Quality
 import com.example.data.UriSchemeMode
 import com.example.settings.AuraSettingsState
@@ -93,6 +105,8 @@ fun SettingsScreen(
     onPlayTestTone: () -> Unit,
     onClearSearchHistory: () -> Unit,
     onToggleFastDownload: (Boolean) -> Unit = {},
+    onSelectDownloadServerMode: (DownloadServerMode) -> Unit = {},
+    onToggleVolumeNormalization: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -137,13 +151,20 @@ fun SettingsScreen(
             )
         }
 
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 760.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
             // GENEL BÖLÜMÜ
             SettingsSectionTitle(stringResource(R.string.settings_section_general))
             SettingsGroupCard {
@@ -197,10 +218,46 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                // Ses Seviyesi Eşitleme (LoudnessEnhancer, varsayılan kapalı)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onToggleVolumeNormalization(!settings.volumeNormalizationEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("settings_volume_normalization_row")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_volume_normalization),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_volume_normalization_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.volumeNormalizationEnabled,
+                        onCheckedChange = onToggleVolumeNormalization,
+                        modifier = Modifier.testTag("settings_volume_normalization_switch")
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clickable { onToggleFastDownload(!settings.fastDownloadEnabled) }
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                         .testTag("settings_fast_download_row")
@@ -230,6 +287,74 @@ fun SettingsScreen(
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                // İndirme Sunucusu seçimi
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Dns,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_download_server),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_download_server_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val serverOptions = listOf(
+                        DownloadServerMode.AUTO to stringResource(R.string.download_server_auto),
+                        DownloadServerMode.DIRECT_YOUTUBE to stringResource(R.string.download_server_direct),
+                        DownloadServerMode.PROXY_FALLBACK to stringResource(R.string.download_server_proxy)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        serverOptions.forEach { (mode, label) ->
+                            val selected = settings.downloadServerMode == mode
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { onSelectDownloadServerMode(mode) }
+                                    .testTag("settings_server_mode_${mode.name}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    RadioButton(
+                                        selected = selected,
+                                        onClick = { onSelectDownloadServerMode(mode) }
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                 SettingsRowItem(
                     icon = Icons.Rounded.Folder,
                     title = stringResource(R.string.settings_download_location),
@@ -246,6 +371,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clickable { onToggleDarkMode(!settings.darkMode) }
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                         .testTag("settings_dark_mode_row")
@@ -381,6 +507,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clickable {
                             val next = if (settings.uriSchemeMode == UriSchemeMode.CONTENT) {
                                 UriSchemeMode.FILE
@@ -475,9 +602,47 @@ fun SettingsScreen(
                     onClick = null,
                     testTag = "settings_about_row"
                 )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                // Uygulamayı Puanla (gelecekteki mağaza sürümü için devre dışı/pasif satır)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(enabled = false) {}
+                        .alpha(0.55f)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("settings_rate_app_row")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.StarOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = stringResource(R.string.settings_rate_app),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
-            Spacer(Modifier.height(24.dp))
+            // Geliştirici telif hakkı imzası
+            Text(
+                text = stringResource(R.string.settings_copyright),
+                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .testTag("settings_copyright_text")
+            )
+
+            Spacer(Modifier.height(24.dp + navBarBottom))
+            }
         }
     }
 
@@ -656,6 +821,8 @@ private fun SettingsSectionTitle(title: String) {
 private fun SettingsGroupCard(content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -679,9 +846,12 @@ private fun SettingsRowItem(
     val rowModifier = if (onClick != null) {
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
     } else {
-        Modifier.fillMaxWidth()
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
     }
 
     Row(

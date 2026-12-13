@@ -1,6 +1,11 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -17,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +34,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -39,6 +46,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,33 +80,46 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.R
 import com.example.data.AuraPlaylist
+import com.example.data.AuraThemeType
 import com.example.data.AuraTrackRef
 import com.example.data.DownloadProgressState
 import com.example.data.DownloadedMediaItem
 import com.example.data.LibrarySortOption
 import com.example.data.MediaType
-import com.example.data.Mp3Quality
 import com.example.data.UriSchemeMode
 import com.example.data.VideoResolutionOption
 import com.example.data.YouTubeTrackResult
+import com.example.player.AuraSleepTimerFormatter
 import com.example.player.EqualizerPreset
 import com.example.player.EqualizerUiState
 import com.example.player.NowPlayingState
 import com.example.player.PlaybackSourceType
+import com.example.player.SleepTimerUiState
 import com.example.ui.theme.LocalAuraThemeExtras
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -162,8 +184,61 @@ fun FavoriteHeartButton(
 }
 
 /**
- * Tüm alt ekranların üzerinde yüzen, üstte 2dp ilerleme çizgili, dokunma ve yukarı kaydırma
- * ile tam ekran Şimdi Çalıyor'u açan yeniden tasarlanmış Mini Oynatıcı çubuğu.
+ * Küçültülmüş albüm kapağı bitmap'inden canlı ağırlıklı baskın rengi hesaplar.
+ */
+private fun extractDominantColorFromBitmap(bitmap: Bitmap): Color? {
+    val width = bitmap.width
+    val height = bitmap.height
+    if (width <= 0 || height <= 0) return null
+
+    val stepX = (width / 12).coerceAtLeast(1)
+    val stepY = (height / 12).coerceAtLeast(1)
+    var totalWeight = 0.0
+    var sumR = 0.0
+    var sumG = 0.0
+    var sumB = 0.0
+    val hsv = FloatArray(3)
+
+    var y = 0
+    while (y < height) {
+        var x = 0
+        while (x < width) {
+            val pixel = bitmap.getPixel(x, y)
+            val alpha = (pixel ushr 24) and 0xFF
+            if (alpha >= 128) {
+                android.graphics.Color.colorToHSV(pixel, hsv)
+                val sat = hsv[1]
+                val brightness = hsv[2]
+                // Çok karanlık/çok soluk pikselleri bastırıp canlı tonlara öncelik ver
+                val weight = if (brightness in 0.12f..0.95f) {
+                    (0.25 + sat * 2.2)
+                } else {
+                    0.15
+                }
+                val r = (pixel shr 16) and 0xFF
+                val g = (pixel shr 8) and 0xFF
+                val b = pixel and 0xFF
+                sumR += r * weight
+                sumG += g * weight
+                sumB += b * weight
+                totalWeight += weight
+            }
+            x += stepX
+        }
+        y += stepY
+    }
+
+    if (totalWeight <= 0.0) return null
+    val avgR = (sumR / totalWeight).toInt().coerceIn(0, 255)
+    val avgG = (sumG / totalWeight).toInt().coerceIn(0, 255)
+    val avgB = (sumB / totalWeight).toInt().coerceIn(0, 255)
+    return Color(red = avgR, green = avgG, blue = avgB)
+}
+
+/**
+ * Tüm alt ekranların üzerinde yüzen, albüm kapağının baskın rengini alan okunabilirlik korumalı
+ * buzlu cam (Glassmorphism) Mini Oynatıcı çubuğu.
+ * Bulanıklık yalnızca kartın kendi sınırları içinde uygulanır, alt gezinme çubuğuna taşmaz.
  */
 @Composable
 fun FloatingMiniPlayerBar(
@@ -180,6 +255,60 @@ fun FloatingMiniPlayerBar(
         (state.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
+    }
+
+    val context = LocalContext.current
+    val fallbackDominant = MaterialTheme.colorScheme.primary
+    var rawDominantColor by remember(track.key) { mutableStateOf<Color?>(null) }
+
+    LaunchedEffect(track.thumbnailUrl) {
+        val url = track.thumbnailUrl
+        if (url.isNullOrBlank()) {
+            rawDominantColor = null
+            return@LaunchedEffect
+        }
+        val computed = withContext(Dispatchers.IO) {
+            runCatching {
+                val loader = ImageLoader(context)
+                val request = ImageRequest.Builder(context)
+                    .data(url)
+                    .size(48)
+                    .allowHardware(false)
+                    .build()
+                val result = loader.execute(request)
+                if (result is SuccessResult) {
+                    val bmp = (result.drawable as? BitmapDrawable)?.bitmap
+                    if (bmp != null) {
+                        withContext(Dispatchers.Default) {
+                            extractDominantColorFromBitmap(bmp)
+                        }
+                    } else null
+                } else null
+            }.getOrNull()
+        }
+        rawDominantColor = computed
+    }
+
+    val animatedDominantColor by animateColorAsState(
+        targetValue = rawDominantColor ?: fallbackDominant,
+        animationSpec = tween(durationMillis = 450),
+        label = "miniPlayerDominantColor"
+    )
+
+    val isLightTheme = LocalAuraThemeExtras.current.themeType == AuraThemeType.LIGHT
+    val cardShape = RoundedCornerShape(20.dp)
+    val supportsHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    // Okunabilirlik koruması: koyu temalarda en az %68 koyu katman, aydınlık temada %80 buzlu katman
+    val protectiveOverlayColor = if (isLightTheme) {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.82f)
+    } else {
+        Color(0xFF0A0806).copy(alpha = 0.68f)
+    }
+    val textShadow = if (isLightTheme) {
+        Shadow(color = Color.White.copy(alpha = 0.45f), offset = Offset(0f, 1f), blurRadius = 2f)
+    } else {
+        Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 1.5f), blurRadius = 4f)
     }
 
     var cumulativeDragY by remember { mutableFloatStateOf(0f) }
@@ -201,170 +330,231 @@ fun FloatingMiniPlayerBar(
                     onDragCancel = { cumulativeDragY = 0f }
                 )
             }
-            .clip(RoundedCornerShape(20.dp))
+            .graphicsLayer {
+                shape = cardShape
+                clip = true
+            }
+            .clip(cardShape)
             .clickable(onClick = onOpenNowPlaying)
             .testTag("floating_mini_player"),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 6.dp,
+        shape = cardShape,
+        color = Color.Transparent,
+        tonalElevation = 0.dp,
         shadowElevation = 10.dp,
         border = BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            brush = Brush.linearGradient(
+                listOf(
+                    animatedDominantColor.copy(alpha = 0.45f),
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                )
+            )
         )
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Üst kenarda 2dp ince oynatma ilerleme çubuğu
-            if (state.isBuffering && duration <= 0L) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .testTag("mini_player_progress"),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-            } else {
-                LinearProgressIndicator(
-                    progress = { progressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .testTag("mini_player_progress"),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            // 1) Alt katman: Sadece bu kartın içine hapsedilmiş bulanık albüm kapağı ve baskın renk gradyanı
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(cardShape)
+                    .then(
+                        if (supportsHardwareBlur) {
+                            Modifier.blur(radius = 22.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                animatedDominantColor.copy(alpha = if (supportsHardwareBlur) 0.48f else 0.34f),
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+                            )
+                        )
+                    )
+            ) {
+                if (supportsHardwareBlur && !track.thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = track.thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alpha = 0.45f,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            // 2) Okunabilirlik koruma katmanı (%68+ koyu / %82 aydınlık buzlu cam perdesi)
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                // Küçük kare albüm kapağı (~48dp, yuvarlatılmış köşeler)
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.primaryContainer,
-                                    MaterialTheme.colorScheme.secondaryContainer
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                protectiveOverlayColor,
+                                protectiveOverlayColor.copy(
+                                    alpha = (protectiveOverlayColor.alpha + 0.06f).coerceAtMost(0.92f)
                                 )
                             )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    if (!track.thumbnailUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = track.thumbnailUrl,
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
                         )
-                    }
+                    )
+            )
+
+            // 3) Ön plan içeriği (net metin, yüksek kontrast ikonlar ve ince ilerleme çubuğu)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (state.isBuffering && duration <= 0L) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .testTag("mini_player_progress"),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .testTag("mini_player_progress"),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    )
                 }
 
-                Spacer(Modifier.width(12.dp))
-
-                // Şarkı adı (kalın, tek satır) + kanal adı (küçük, gri)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (state.sourceType == PlaybackSourceType.PREVIEW) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.preview_badge),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    // Küçük kare albüm kapağı (~48dp, yuvarlatılmış köşeler)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        animatedDominantColor.copy(alpha = 0.45f),
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    )
                                 )
-                            }
-                            Spacer(Modifier.width(6.dp))
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        if (!track.thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = track.thumbnailUrl,
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
+                    }
+
+                    Spacer(Modifier.width(12.dp))
+
+                    // Şarkı adı + kanal adı (yüksek kontrast ve ince gölge ile korunmuş)
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = track.channelName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = track.title,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                shadow = textShadow
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(Modifier.height(2.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (state.sourceType == PlaybackSourceType.PREVIEW) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.preview_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = track.channelName,
+                                style = MaterialTheme.typography.bodySmall.copy(shadow = textShadow),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                }
 
-                // Sağ tarafta büyük (~28dp) primary renkli Oynat/Duraklat ve Sonraki ikonları
-                IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("mini_player_play_pause")
-                ) {
-                    if (state.isBuffering && !state.isPlaying) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.5.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
+                    // Sağ tarafta yüksek kontrastlı Oynat/Duraklat, Sonraki ve Kapat ikonları
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("mini_player_play_pause")
+                    ) {
+                        if (state.isBuffering && !state.isPlaying) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (state.isPlaying) {
+                                    stringResource(R.string.library_pause_action)
+                                } else {
+                                    stringResource(R.string.library_play_action)
+                                },
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onNext,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("mini_player_next")
+                    ) {
                         Icon(
-                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (state.isPlaying) {
-                                stringResource(R.string.library_pause_action)
-                            } else {
-                                stringResource(R.string.library_play_action)
-                            },
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = stringResource(R.string.player_next),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(28.dp)
                         )
                     }
-                }
 
-                IconButton(
-                    onClick = onNext,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("mini_player_next")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = stringResource(R.string.player_next),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-
-                // Küçük ve silik (~24dp) ikincil metin renkli kapatma (X) ikonu
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(36.dp)
-                        .testTag("mini_player_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.mini_player_close),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(36.dp)
+                            .testTag("mini_player_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.mini_player_close),
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }
@@ -618,6 +808,7 @@ fun DeletePlaylistConfirmDialog(
 fun DownloadProgressBanner(
     state: DownloadProgressState,
     onDismiss: () -> Unit,
+    onTryAnotherServer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(
@@ -631,12 +822,21 @@ fun DownloadProgressBanner(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
                 .testTag("download_progress_banner"),
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                val qualityNoteText = when (state) {
+                    is DownloadProgressState.Preparing -> state.qualityNote
+                    is DownloadProgressState.Downloading -> state.qualityNote
+                    is DownloadProgressState.Converting -> state.qualityNote
+                    is DownloadProgressState.Completed -> state.qualityNote
+                    else -> null
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -675,6 +875,22 @@ fun DownloadProgressBanner(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (!qualityNoteText.isNullOrBlank()) {
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            modifier = Modifier.testTag("download_quality_note")
+                        ) {
+                            Text(
+                                text = qualityNoteText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     if (state is DownloadProgressState.Completed || state is DownloadProgressState.Failed) {
                         IconButton(
                             onClick = onDismiss,
@@ -695,14 +911,42 @@ fun DownloadProgressBanner(
                 when (state) {
                     is DownloadProgressState.Preparing -> {
                         Text(
-                            text = stringResource(R.string.download_starting),
+                            text = state.serverStatusText ?: stringResource(R.string.download_starting),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (!state.serverStatusText.isNullOrBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = if (!state.serverStatusText.isNullOrBlank()) {
+                                Modifier.testTag("download_piped_status_text")
+                            } else {
+                                Modifier
+                            }
                         )
                         Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                     is DownloadProgressState.Downloading -> {
+                        if (!state.serverStatusText.isNullOrBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .padding(bottom = 4.dp)
+                                    .testTag("download_piped_status_text")
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.5.dp
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = state.serverStatusText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                         val progressMsg = if (!state.speedText.isNullOrBlank()) {
                             stringResource(R.string.download_progress_with_speed, state.progressPercent, state.speedText)
                         } else {
@@ -746,134 +990,23 @@ fun DownloadProgressBanner(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error
                             )
-                            val isIpBlock = state.errorMessage.contains("403") ||
-                                    state.errorMessage.contains("IP") ||
-                                    state.errorMessage.contains("engeli") ||
-                                    state.errorMessage.contains("VPN")
-                            if (isIpBlock) {
+                            val isFolderPermissionError = state.errorMessage.contains("klasörü", ignoreCase = true)
+                            if (!isFolderPermissionError) {
                                 Spacer(Modifier.height(8.dp))
-                                val context = androidx.compose.ui.platform.LocalContext.current
                                 Button(
-                                    onClick = {
-                                        runCatching {
-                                            val intent = android.content.Intent(
-                                                android.content.Intent.ACTION_VIEW,
-                                                android.net.Uri.parse("https://play.google.com/store/search?q=free%20vpn&c=apps")
-                                            )
-                                            context.startActivity(intent)
-                                        }
-                                    },
+                                    onClick = onTryAnotherServer,
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag("download_with_vpn_button")
+                                        .testTag("try_another_server_button")
                                 ) {
-                                    Text(stringResource(R.string.download_with_vpn))
+                                    Text(stringResource(R.string.download_try_another_server))
                                 }
                             }
                         }
                     }
                     DownloadProgressState.Idle -> Unit
                 }
-            }
-        }
-    }
-}
-
-/**
- * MP3 indirme için 128 / 192 / 320 kbps kalite seçimi sunan ModalBottomSheet.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun Mp3QualityBottomSheet(
-    track: YouTubeTrackResult,
-    defaultQuality: Mp3Quality,
-    onDismiss: () -> Unit,
-    onConfirmDownload: (Mp3Quality) -> Unit
-) {
-    var selectedQuality by remember(track.id, defaultQuality) { mutableStateOf(defaultQuality) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.sheet_mp3_title),
-                style = MaterialTheme.typography.titleLarge
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = stringResource(R.string.sheet_mp3_subtitle),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            Spacer(Modifier.height(16.dp))
-
-            val labels = mapOf(
-                Mp3Quality.Q128 to stringResource(R.string.quality_128),
-                Mp3Quality.Q192 to stringResource(R.string.quality_192),
-                Mp3Quality.Q320 to stringResource(R.string.quality_320)
-            )
-
-            Mp3Quality.entries.forEach { quality ->
-                val isSelected = quality == selectedQuality
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .clickable { selectedQuality = quality }
-                        .testTag("mp3_quality_option_${quality.kbps}")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        RadioButton(
-                            selected = isSelected,
-                            onClick = { selectedQuality = quality }
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = labels[quality].orEmpty(),
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-            Button(
-                onClick = { onConfirmDownload(selectedQuality) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("confirm_mp3_download_button")
-            ) {
-                Text(text = stringResource(R.string.download_audio_action))
             }
         }
     }
@@ -1286,3 +1419,148 @@ fun EqualizerBottomSheet(
     }
 }
 
+/**
+ * Uyku zamanlayıcısı seçeneklerini (15 dk, 30 dk, 1 saat, 2 saat, Kapat) sunan ModalBottomSheet.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SleepTimerBottomSheet(
+    sleepTimerState: SleepTimerUiState,
+    onDismiss: () -> Unit,
+    onSelectDurationMinutes: (Int) -> Unit,
+    onTurnOff: () -> Unit
+) {
+    val options = listOf(
+        15 to stringResource(R.string.sleep_timer_15m),
+        30 to stringResource(R.string.sleep_timer_30m),
+        60 to stringResource(R.string.sleep_timer_1h),
+        120 to stringResource(R.string.sleep_timer_2h)
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp)
+                .testTag("sleep_timer_sheet")
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Bedtime,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.sleep_timer_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                if (sleepTimerState.isActive && sleepTimerState.remainingSeconds > 0L) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = AuraSleepTimerFormatter.formatCountdown(sleepTimerState.remainingSeconds),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.sleep_timer_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(16.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                options.forEach { (minutes, label) ->
+                    val selected = sleepTimerState.isActive && sleepTimerState.selectedMinutes == minutes
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onSelectDurationMinutes(minutes) }
+                            .testTag("sleep_timer_option_$minutes")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Kapat seçeneği
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onTurnOff() }
+                        .testTag("sleep_timer_option_off")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TimerOff,
+                            contentDescription = null,
+                            tint = if (sleepTimerState.isActive) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = stringResource(R.string.sleep_timer_off),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (sleepTimerState.isActive) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

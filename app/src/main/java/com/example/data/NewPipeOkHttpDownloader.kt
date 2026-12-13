@@ -27,6 +27,7 @@ object AuraHttpClientProvider {
      */
     val newPipeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(IPv4FirstDns())
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
@@ -40,6 +41,7 @@ object AuraHttpClientProvider {
      */
     val mediaStreamClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(IPv4FirstDns())
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(40, TimeUnit.SECONDS)
             .writeTimeout(25, TimeUnit.SECONDS)
@@ -72,11 +74,49 @@ object AuraHttpClientProvider {
      */
     val fallbackApiClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(IPv4FirstDns())
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    /**
+     * Piped/Invidious örneklerini ve erişilebilirliği hızlıca yoklamak için kısa zaman aşımlı istemci.
+     */
+    val fastProxyProbeClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(IPv4FirstDns())
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val original = chain.request()
+                val host = original.url.host.lowercase()
+                val builder = original.newBuilder()
+                if (original.header("User-Agent") == null) {
+                    builder.header("User-Agent", USER_AGENT)
+                }
+                if ((host.contains("youtube.com") || host.contains("googlevideo.com")) &&
+                    original.header("Referer") == null
+                ) {
+                    builder.header("Referer", YOUTUBE_REFERER)
+                }
+                chain.proceed(builder.build())
+            }
+            .build()
+    }
+}
+
+/**
+     * IPv4 adreslerini önceliklendiren DNS çözümleyici.
+     */
+class IPv4FirstDns : okhttp3.Dns {
+    override fun lookup(hostname: String): List<java.net.InetAddress> {
+        val addresses = okhttp3.Dns.SYSTEM.lookup(hostname)
+        return addresses.sortedBy { if (it is java.net.Inet4Address) 0 else 1 }
     }
 }
 

@@ -22,6 +22,7 @@ import com.example.data.DownloadedMediaItem
 import com.example.data.UriSchemeMode
 import com.example.data.YouTubeTrackResult
 import com.example.data.toTrackRef
+import com.example.tile.AuraQuickSettingsTileService
 import com.example.widget.AuraWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -115,6 +116,7 @@ class AuraPlayerController(
     private val previewStreamUrls = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     val equalizerManager = AuraEqualizerManager()
+    val volumeNormalizer = AuraVolumeNormalizer()
 
     /**
      * Önizlenen veya dinlenen parçanın çalışan doğrudan akış bağlantısını döndürür.
@@ -147,6 +149,7 @@ class AuraPlayerController(
         runCatching {
             AuraWidgetProvider.updateFromState(context, _nowPlayingState.value)
         }
+        AuraQuickSettingsTileService.requestTileUpdate(context)
     }
 
     private val musicAudioAttributes = AudioAttributes.Builder()
@@ -196,6 +199,8 @@ class AuraPlayerController(
                             syncWidgetState()
                             if (isPlaying) {
                                 equalizerManager.attachToAudioSession(audioSessionId)
+                                volumeNormalizer.updateGainForTrackRms(null)
+                                volumeNormalizer.attachToAudioSession(audioSessionId)
                                 startPositionTicker()
                             } else {
                                 stopPositionTicker()
@@ -206,6 +211,8 @@ class AuraPlayerController(
                     override fun onAudioSessionIdChanged(audioSessionId: Int) {
                         if (usingPreviewPlayer) {
                             equalizerManager.attachToAudioSession(audioSessionId)
+                            volumeNormalizer.updateGainForTrackRms(null)
+                            volumeNormalizer.attachToAudioSession(audioSessionId)
                         }
                     }
 
@@ -288,6 +295,7 @@ class AuraPlayerController(
                                 positionMs = 0L,
                                 durationMs = duration.coerceAtLeast(newTrack.durationMs)
                             )
+                            volumeNormalizer.updateGainForTrackRms(matchedItem?.rmsAmplitude)
                             _nowPlayingState.value = _nowPlayingState.value.copy(
                                 activeTrack = newTrack,
                                 currentIndex = idx,
@@ -306,6 +314,8 @@ class AuraPlayerController(
                             syncWidgetState()
                             if (isPlaying) {
                                 equalizerManager.attachToAudioSession(audioSessionId)
+                                volumeNormalizer.updateGainForTrackRms(_libraryState.value.activeItem?.rmsAmplitude)
+                                volumeNormalizer.attachToAudioSession(audioSessionId)
                                 startPositionTicker()
                             } else {
                                 stopPositionTicker()
@@ -316,6 +326,8 @@ class AuraPlayerController(
                     override fun onAudioSessionIdChanged(audioSessionId: Int) {
                         if (!usingPreviewPlayer) {
                             equalizerManager.attachToAudioSession(audioSessionId)
+                            volumeNormalizer.updateGainForTrackRms(_libraryState.value.activeItem?.rmsAmplitude)
+                            volumeNormalizer.attachToAudioSession(audioSessionId)
                         }
                     }
 
@@ -546,6 +558,7 @@ class AuraPlayerController(
                 it.filePath == ref.localFilePath || it.id == ref.key
             } ?: return@mapNotNull null
             val uri = resolvePlayableUri(item, uriSchemeMode) ?: return@mapNotNull null
+            val artUri = ref.thumbnailUrl.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
             val mediaItem = MediaItem.Builder()
                 .setMediaId(ref.key)
                 .setUri(uri)
@@ -553,6 +566,7 @@ class AuraPlayerController(
                     MediaMetadata.Builder()
                         .setTitle(ref.title)
                         .setArtist(ref.channelName)
+                        .apply { if (artUri != null) setArtworkUri(artUri) }
                         .build()
                 )
                 .build()
@@ -637,6 +651,7 @@ class AuraPlayerController(
 
         libraryPlayer.stop()
         libraryPlayer.clearMediaItems()
+        val artUri = ref.thumbnailUrl.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
         val mediaItem = MediaItem.Builder()
             .setMediaId(ref.key)
             .setUri(uri)
@@ -644,6 +659,7 @@ class AuraPlayerController(
                 MediaMetadata.Builder()
                     .setTitle(ref.title)
                     .setArtist(ref.channelName)
+                    .apply { if (artUri != null) setArtworkUri(artUri) }
                     .build()
             )
             .build()
@@ -768,6 +784,22 @@ class AuraPlayerController(
         } else {
             toggleLibraryPlayPause()
         }
+    }
+
+    /**
+     * Aktif oynatımı parça bilgisini koruyarak duraklatır (ör. uyku zamanlayıcısı bitişinde).
+     */
+    fun pausePlayback() {
+        val activePlayer = if (usingPreviewPlayer) previewPlayer else libraryPlayer
+        runCatching {
+            activePlayer.playWhenReady = false
+            activePlayer.pause()
+        }
+        _previewState.value = _previewState.value.copy(isPlaying = false)
+        _libraryState.value = _libraryState.value.copy(isPlaying = false)
+        _nowPlayingState.value = _nowPlayingState.value.copy(isPlaying = false)
+        stopPositionTicker()
+        syncWidgetState()
     }
 
     /**
@@ -1070,6 +1102,7 @@ class AuraPlayerController(
     fun release() {
         stopPositionTicker()
         equalizerManager.release()
+        volumeNormalizer.release()
         runCatching { previewPlayer.release() }
         runCatching { libraryPlayer.release() }
     }
