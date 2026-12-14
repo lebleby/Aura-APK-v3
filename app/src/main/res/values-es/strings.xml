@@ -23,7 +23,7 @@
     <string name="download_video_action">Descargar MP4</string>
     <string name="sheet_mp3_title">Seleccionar calidad MP3</string>
     <string name="sheet_mp3_subtitle">Codificado con LAME y guardado en Music/Aura</string>
-    <string name="quality_128">128 kbps · Estándar</string>
+    <string name="quality_128">128 kbps · Rápido</string>
     <string name="quality_192">192 kbps · Equilibrado (Predeterminado)</string>
     <string name="quality_320">320 kbps · Alta fidelidad</string>
     <string name="sheet_mp4_title">Seleccionar resolución de video</string>
@@ -219,4 +219,12 @@
     <string name="downloads_queued_waiting">En cola...</string>
     <string name="downloads_empty">No hay descargas activas</string>
     <string name="download_already_in_queue">Ya está en la cola de descargas.</string>
+    <string name="quality_fast_tag">Rápido</string>
+    <string name="smart_mp3_quality_fast_badge">MP3 · 128 kbps · Rápido</string>
+    <string name="settings_mp3_quality_fast_hint">128 kbps (Rápido) convierte mucho más rápido con archivos más pequeños.</string>
+    <string name="download_converting_background_notification">Convirtiendo a MP3... Continúa en segundo plano, puedes cerrar la aplicación.</string>
+    <string name="download_converting_background_notification_progress">Convirtiendo a MP3 (%1$d%%)... Continúa en segundo plano, puedes cerrar la aplicación.</string>
+    <string name="download_converting_eta_seconds">~%1$d s restantes</string>
+    <string name="download_converting_eta_minutes">~%1$d min restantes</string>
+    <string name="download_converting_eta_minutes_seconds">~%1$d min %2$d s restantes</string>
 </resources>

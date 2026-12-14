@@ -23,7 +23,7 @@
     <string name="download_video_action">Скачать MP4</string>
     <string name="sheet_mp3_title">Выберите качество MP3</string>
     <string name="sheet_mp3_subtitle">Кодирование LAME, сохранение в Music/Aura</string>
-    <string name="quality_128">128 kbps · Стандарт</string>
+    <string name="quality_128">128 kbps · Быстро</string>
     <string name="quality_192">192 kbps · Оптимально (По умолч.)</string>
     <string name="quality_320">320 kbps · Студийное</string>
     <string name="sheet_mp4_title">Выберите разрешение видео</string>
@@ -219,4 +219,12 @@
     <string name="downloads_queued_waiting">В очереди...</string>
     <string name="downloads_empty">Нет активных загрузок</string>
     <string name="download_already_in_queue">Уже в очереди загрузки.</string>
+    <string name="quality_fast_tag">Быстро</string>
+    <string name="smart_mp3_quality_fast_badge">MP3 · 128 kbps · Быстро</string>
+    <string name="settings_mp3_quality_fast_hint">128 kbps (Быстро) кодируется значительно быстрее с меньшим размером файла.</string>
+    <string name="download_converting_background_notification">Конвертация в MP3... Продолжается в фоновом режиме, приложение можно закрыть.</string>
+    <string name="download_converting_background_notification_progress">Конвертация в MP3 (%1$d%%)... Продолжается в фоновом режиме, приложение можно закрыть.</string>
+    <string name="download_converting_eta_seconds">~%1$d сек. осталось</string>
+    <string name="download_converting_eta_minutes">~%1$d мин. осталось</string>
+    <string name="download_converting_eta_minutes_seconds">~%1$d мин %2$d сек осталось</string>
 </resources>

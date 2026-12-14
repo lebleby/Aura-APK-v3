@@ -102,14 +102,29 @@ class AuraFeaturesVerificationTest {
     }
 
     @Test
-    fun convertingStateTracksProgressPercentageAndSlowHint() {
+    fun convertingStateTracksProgressPercentageSlowHintAndEstimatedRemainingTime() {
         val initial = DownloadProgressState.Converting(title = "Track", bitrateKbps = 192)
         assertEquals(0, initial.progressPercent)
         assertFalse(initial.showSlowHint)
+        assertNull(initial.estimatedRemainingText)
 
-        val slow = initial.copy(progressPercent = 64, showSlowHint = true)
-        assertEquals(64, slow.progressPercent)
-        assertTrue(slow.showSlowHint)
+        val withEta = initial.copy(
+            progressPercent = 25,
+            showSlowHint = true,
+            estimatedRemainingText = "~15 saniye kaldı"
+        )
+        assertEquals(25, withEta.progressPercent)
+        assertTrue(withEta.showSlowHint)
+        assertEquals("~15 saniye kaldı", withEta.estimatedRemainingText)
+
+        // İlk %3 ve ilk 500ms içinde gürültülü tahmin üretilmez
+        assertNull(com.example.data.MediaDownloadManager.estimateRemainingSeconds(200L, 1))
+        assertNull(com.example.data.MediaDownloadManager.estimateRemainingSeconds(600L, 2))
+        assertNull(com.example.data.MediaDownloadManager.estimateRemainingSeconds(300L, 10))
+        // %25'te 5 saniye geçmişse kalan süre ~15 saniye olmalıdır
+        assertEquals(15, com.example.data.MediaDownloadManager.estimateRemainingSeconds(5_000L, 25))
+        // %100'de kalan süre null döner
+        assertNull(com.example.data.MediaDownloadManager.estimateRemainingSeconds(20_000L, 100))
     }
 
     @Test

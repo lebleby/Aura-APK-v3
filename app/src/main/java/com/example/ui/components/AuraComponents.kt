@@ -1065,8 +1065,17 @@ fun DownloadProgressBanner(
                         }
                     }
                     is DownloadProgressState.Converting -> {
+                        val baseProgressText = stringResource(
+                            R.string.download_converting_progress,
+                            state.progressPercent
+                        )
+                        val convertingText = if (!state.estimatedRemainingText.isNullOrBlank()) {
+                            "$baseProgressText · ${state.estimatedRemainingText}"
+                        } else {
+                            baseProgressText
+                        }
                         Text(
-                            text = stringResource(R.string.download_converting_progress, state.progressPercent),
+                            text = convertingText,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.testTag("conversion_progress_text")
@@ -1194,7 +1203,14 @@ fun CompactMultiDownloadBanner(
                     stringResource(R.string.download_progress, s.progressPercent)
                 }
             }
-            is DownloadProgressState.Converting -> stringResource(R.string.download_converting_progress, s.progressPercent)
+            is DownloadProgressState.Converting -> {
+                val baseProgressText = stringResource(R.string.download_converting_progress, s.progressPercent)
+                if (!s.estimatedRemainingText.isNullOrBlank()) {
+                    "$baseProgressText · ${s.estimatedRemainingText}"
+                } else {
+                    baseProgressText
+                }
+            }
             else -> stringResource(R.string.downloads_tap_to_view)
         }
 
@@ -1523,8 +1539,17 @@ private fun ActiveDownloadTaskCard(
                     )
                 }
                 is DownloadProgressState.Converting -> {
+                    val baseProgressText = stringResource(
+                        R.string.download_converting_progress,
+                        state.progressPercent
+                    )
+                    val convertingText = if (!state.estimatedRemainingText.isNullOrBlank()) {
+                        "$baseProgressText · ${state.estimatedRemainingText}"
+                    } else {
+                        baseProgressText
+                    }
                     Text(
-                        text = stringResource(R.string.download_converting_progress, state.progressPercent),
+                        text = convertingText,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.secondary
                     )

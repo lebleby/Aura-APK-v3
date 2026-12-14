@@ -203,10 +203,48 @@ fun SettingsScreen(
                                 ),
                                 modifier = Modifier.testTag("settings_quality_${quality.kbps}")
                             ) {
-                                Text("${quality.kbps} kbps")
+                                if (quality == Mp3Quality.Q128) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = "${quality.kbps} kbps",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.quality_fast_tag),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 10.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "${quality.kbps} kbps",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = when (settings.defaultMp3Quality) {
+                            Mp3Quality.Q128 -> stringResource(R.string.settings_mp3_quality_fast_hint)
+                            Mp3Quality.Q192 -> stringResource(R.string.quality_192)
+                            Mp3Quality.Q320 -> stringResource(R.string.quality_320)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (settings.defaultMp3Quality == Mp3Quality.Q128) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.testTag("settings_quality_summary")
+                    )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 

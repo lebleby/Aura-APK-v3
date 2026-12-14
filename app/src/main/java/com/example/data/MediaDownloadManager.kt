@@ -70,6 +70,46 @@ class MediaDownloadManager(
         val globalCancelledEvents: SharedFlow<String?> = _globalCancelledEvents.asSharedFlow()
 
         /**
+         * 128 kbps için "Hızlı" etiketli rozet, diğer bit hızları için standart kalite rozeti üretir.
+         */
+        fun formatQualityBadge(context: Context, quality: Mp3Quality): String {
+            return if (quality == Mp3Quality.Q128) {
+                context.getString(R.string.smart_mp3_quality_fast_badge)
+            } else {
+                context.getString(R.string.smart_mp3_quality_badge, quality.kbps)
+            }
+        }
+
+        /**
+         * Mevcut dönüşüm hızına göre kalan tahmini süreyi (saniye cinsinden) hesaplar.
+         * İlk %3 veya ilk 500 ms tamamlanmadan gürültülü tahmin üretmemek için null döner.
+         */
+        internal fun estimateRemainingSeconds(elapsedMs: Long, progressPercent: Int): Int? {
+            if (progressPercent < 3 || progressPercent >= 100 || elapsedMs < 500L) return null
+            val estimatedTotalMs = (elapsedMs.toDouble() * 100.0) / progressPercent.toDouble()
+            val remainingMs = (estimatedTotalMs - elapsedMs.toDouble()).coerceAtLeast(0.0)
+            return kotlin.math.ceil(remainingMs / 1000.0).toInt().coerceAtLeast(1)
+        }
+
+        /**
+         * Kalan süreyi kullanıcı dostu biçimde ("~15 saniye kaldı" vb.) yerelleştirir.
+         */
+        fun formatRemainingTime(context: Context, remainingSeconds: Int?): String? {
+            if (remainingSeconds == null || remainingSeconds <= 0) return null
+            return if (remainingSeconds < 60) {
+                context.getString(R.string.download_converting_eta_seconds, remainingSeconds)
+            } else {
+                val mins = remainingSeconds / 60
+                val secs = remainingSeconds % 60
+                if (secs == 0) {
+                    context.getString(R.string.download_converting_eta_minutes, mins)
+                } else {
+                    context.getString(R.string.download_converting_eta_minutes_seconds, mins, secs)
+                }
+            }
+        }
+
+        /**
          * Bildirimdeki İptal düğmesine basıldığında ilgili görevi (veya tümünü) durdurur ve ViewModel'e haber verir.
          */
         fun requestGlobalCancel(context: Context, taskId: String? = null) {
@@ -223,7 +263,7 @@ class MediaDownloadManager(
         taskContexts[taskId] = ctx
 
         val safeTitle = sanitizeFileName(track.title)
-        val initialQualityNote = context.getString(R.string.smart_mp3_quality_badge, quality.kbps)
+        val initialQualityNote = formatQualityBadge(context, quality)
         val pipedStatusText = context.getString(R.string.download_piped_fallback_status)
         val queuedText = context.getString(R.string.downloads_queued_waiting)
         var activeServerStatus: String? = if (serverMode == DownloadServerMode.PROXY_FALLBACK) {
@@ -417,10 +457,12 @@ class MediaDownloadManager(
                     activeQualityNote = if (candidateQuality != quality) {
                         context.getString(R.string.smart_mp3_auto_adjusted, candidateQuality.kbps)
                     } else {
-                        context.getString(R.string.smart_mp3_quality_badge, candidateQuality.kbps)
+                        formatQualityBadge(context, candidateQuality)
                     }
                     val convertStartMs = System.currentTimeMillis()
                     var slowHintShown = false
+                    var lastNotifiedPercent = -1
+                    var lastNotifyTimeMs = 0L
                     updateTaskState(
                         taskId,
                         DownloadProgressState.Converting(
@@ -428,12 +470,16 @@ class MediaDownloadManager(
                             bitrateKbps = candidateQuality.kbps,
                             qualityNote = activeQualityNote,
                             progressPercent = 0,
-                            showSlowHint = false
+                            showSlowHint = false,
+                            estimatedRemainingText = null
                         )
                     )
-                    // Kullanıcı isteği: Ayrı "MP3'e dönüştürülüyor" sistem bildirimini kaldır,
-                    // yalnızca uygulama içi indirme çubuğunda göster.
-                    cancelNotification(ctx.notificationId)
+                    showConversionNotification(
+                        ctx = ctx,
+                        title = track.title,
+                        progress = 0,
+                        estimatedRemainingText = null
+                    )
 
                     runCatching { tempMp3File!!.delete() }
                     val lameSuccess = coroutineScope {
@@ -448,31 +494,46 @@ class MediaDownloadManager(
                             }
                         }
                         try {
-                            withContext(Dispatchers.IO) {
-                                LameMp3Encoder.convertToMp3(
-                                    inputFile = tempSourceFile!!,
-                                    outputMp3File = tempMp3File!!,
-                                    targetBitrateKbps = candidateQuality.kbps,
-                                    isCancelled = { ctx.cancelRequested.get() || !isActive },
-                                    onProgress = { percent ->
-                                        if (ctx.cancelRequested.get()) return@convertToMp3
-                                        val elapsed = System.currentTimeMillis() - convertStartMs
-                                        if (elapsed >= CONVERSION_SLOW_HINT_DELAY_MS) {
-                                            slowHintShown = true
-                                        }
-                                        updateTaskState(
-                                            taskId,
-                                            DownloadProgressState.Converting(
-                                                title = track.title,
-                                                bitrateKbps = candidateQuality.kbps,
-                                                qualityNote = activeQualityNote,
-                                                progressPercent = percent,
-                                                showSlowHint = slowHintShown
-                                            )
+                            LameMp3Encoder.convertToMp3Async(
+                                inputFile = tempSourceFile!!,
+                                outputMp3File = tempMp3File!!,
+                                targetBitrateKbps = candidateQuality.kbps,
+                                isCancelled = { ctx.cancelRequested.get() || !isActive },
+                                onProgress = { percent ->
+                                    if (ctx.cancelRequested.get()) return@convertToMp3Async
+                                    val nowMs = System.currentTimeMillis()
+                                    val elapsed = nowMs - convertStartMs
+                                    if (elapsed >= CONVERSION_SLOW_HINT_DELAY_MS) {
+                                        slowHintShown = true
+                                    }
+                                    val etaSeconds = estimateRemainingSeconds(elapsed, percent)
+                                    val etaText = formatRemainingTime(context, etaSeconds)
+                                    updateTaskState(
+                                        taskId,
+                                        DownloadProgressState.Converting(
+                                            title = track.title,
+                                            bitrateKbps = candidateQuality.kbps,
+                                            qualityNote = activeQualityNote,
+                                            progressPercent = percent,
+                                            showSlowHint = slowHintShown,
+                                            estimatedRemainingText = etaText
+                                        )
+                                    )
+                                    if (percent == 100 ||
+                                        percent - lastNotifiedPercent >= 5 ||
+                                        nowMs - lastNotifyTimeMs >= 800L
+                                    ) {
+                                        lastNotifiedPercent = percent
+                                        lastNotifyTimeMs = nowMs
+                                        showConversionNotification(
+                                            ctx = ctx,
+                                            title = track.title,
+                                            progress = percent,
+                                            estimatedRemainingText = etaText
                                         )
                                     }
-                                )
-                            }
+                                }
+                            )
                         } finally {
                             slowHintWatcher.cancel()
                         }
@@ -509,7 +570,7 @@ class MediaDownloadManager(
                     activeQualityNote = if (resolvedQuality != quality) {
                         context.getString(R.string.smart_mp3_auto_adjusted, resolvedQuality.kbps)
                     } else {
-                        context.getString(R.string.smart_mp3_quality_badge, resolvedQuality.kbps)
+                        formatQualityBadge(context, resolvedQuality)
                     }
                 } else {
                     Log.e(TAG, "MP3 appears silent — LAME may have failed")
@@ -1444,6 +1505,49 @@ class MediaDownloadManager(
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, progress, indeterminate)
+            .setContentIntent(createOpenAppPendingIntent())
+            .addAction(
+                R.drawable.ic_notification_cancel,
+                context.getString(R.string.cancel),
+                createCancelDownloadPendingIntent(ctx.taskId, ctx.notificationId)
+            )
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+
+        runCatching {
+            notificationManager.notify(ctx.notificationId, builder.build())
+        }
+    }
+
+    /**
+     * MP3 dönüştürme başladığında arka planda devam ettiğini bildiren ilerleme bildirimini gösterir.
+     */
+    private fun showConversionNotification(
+        ctx: TaskExecutionContext,
+        title: String,
+        progress: Int,
+        estimatedRemainingText: String?
+    ) {
+        if (!hasNotificationPermission() || ctx.cancelRequested.get()) return
+        val safeProgress = progress.coerceIn(0, 100)
+        val body = if (safeProgress <= 0) {
+            context.getString(R.string.download_converting_background_notification)
+        } else {
+            val base = context.getString(
+                R.string.download_converting_background_notification_progress,
+                safeProgress
+            )
+            if (!estimatedRemainingText.isNullOrBlank()) "$base · $estimatedRemainingText" else base
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_PROGRESS_ID)
+            .setSmallIcon(R.drawable.ic_stat_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, safeProgress, safeProgress <= 0)
             .setContentIntent(createOpenAppPendingIntent())
             .addAction(
                 R.drawable.ic_notification_cancel,

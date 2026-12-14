@@ -23,7 +23,7 @@
     <string name="download_video_action">Download MP4</string>
     <string name="sheet_mp3_title">Select MP3 Quality</string>
     <string name="sheet_mp3_subtitle">Encoded with LAME and saved to Music/Aura</string>
-    <string name="quality_128">128 kbps · Standard</string>
+    <string name="quality_128">128 kbps · Fast</string>
     <string name="quality_192">192 kbps · Balanced (Default)</string>
     <string name="quality_320">320 kbps · Studio High</string>
     <string name="sheet_mp4_title">Select Video Resolution</string>
@@ -237,4 +237,12 @@
     <string name="settings_discovery_mode">Discovery Mode</string>
     <string name="settings_discovery_mode_desc">When ON, \'For You\' includes tracks from new or unlistened artists in the same genre</string>
     <string name="home_section_similar_artists">Similar Artists</string>
+    <string name="quality_fast_tag">Fast</string>
+    <string name="smart_mp3_quality_fast_badge">MP3 · 128 kbps · Fast</string>
+    <string name="settings_mp3_quality_fast_hint">128 kbps (Fast) encodes significantly faster with smaller files.</string>
+    <string name="download_converting_background_notification">Converting to MP3… Continuing in the background, you can close the app.</string>
+    <string name="download_converting_background_notification_progress">Converting to MP3 (%1$d%%)… Continuing in the background, you can close the app.</string>
+    <string name="download_converting_eta_seconds">~%1$d sec left</string>
+    <string name="download_converting_eta_minutes">~%1$d min left</string>
+    <string name="download_converting_eta_minutes_seconds">~%1$d min %2$d sec left</string>
 </resources>

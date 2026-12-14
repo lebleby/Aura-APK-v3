@@ -160,7 +160,11 @@ fun HomeScreen(
                         .testTag("home_mp3_quality_indicator")
                 ) {
                     Text(
-                        text = stringResource(R.string.smart_mp3_quality_badge, defaultMp3Quality.kbps),
+                        text = if (defaultMp3Quality == Mp3Quality.Q128) {
+                            stringResource(R.string.smart_mp3_quality_fast_badge)
+                        } else {
+                            stringResource(R.string.smart_mp3_quality_badge, defaultMp3Quality.kbps)
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)

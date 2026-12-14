@@ -23,7 +23,7 @@
     <string name="download_video_action">MP4 İndir</string>
     <string name="sheet_mp3_title">MP3 Kalitesi Seç</string>
     <string name="sheet_mp3_subtitle">LAME ile kodlanır ve Music/Aura klasörüne kaydedilir</string>
-    <string name="quality_128">128 kbps · Standart</string>
+    <string name="quality_128">128 kbps · Hızlı</string>
     <string name="quality_192">192 kbps · Dengeli (Varsayılan)</string>
     <string name="quality_320">320 kbps · Stüdyo Yüksek</string>
     <string name="sheet_mp4_title">Video Çözünürlüğü Seç</string>
@@ -237,4 +237,12 @@
     <string name="settings_discovery_mode">Keşif Modu</string>
     <string name="settings_discovery_mode_desc">Açık olduğunda \'Senin İçin\' akışı aynı türden yeni sanatçıları içerir</string>
     <string name="home_section_similar_artists">Benzer Sanatçılar</string>
+    <string name="quality_fast_tag">Hızlı</string>
+    <string name="smart_mp3_quality_fast_badge">MP3 · 128 kbps · Hızlı</string>
+    <string name="settings_mp3_quality_fast_hint">128 kbps (Hızlı) seçeneği çok daha hızlı dönüştürür ve daha az yer kaplar.</string>
+    <string name="download_converting_background_notification">MP3\'e dönüştürülüyor... Arka planda devam ediyor, uygulamayı kapatabilirsiniz.</string>
+    <string name="download_converting_background_notification_progress">MP3\'e dönüştürülüyor (%%%1$d)... Arka planda devam ediyor, uygulamayı kapatabilirsiniz.</string>
+    <string name="download_converting_eta_seconds">~%1$d saniye kaldı</string>
+    <string name="download_converting_eta_minutes">~%1$d dk kaldı</string>
+    <string name="download_converting_eta_minutes_seconds">~%1$d dk %2$d sn kaldı</string>
 </resources>

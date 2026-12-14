@@ -976,7 +976,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
      * Seçilen bit hızında MP3 indirme ve LAME dönüştürme işlemini (en fazla 3 eşzamanlı görev) başlatır.
      */
     fun startMp3Download(track: YouTubeTrackResult, quality: Mp3Quality) {
-        val mediaLabel = appContext.getString(R.string.smart_mp3_quality_badge, quality.kbps)
+        val mediaLabel = MediaDownloadManager.formatQualityBadge(appContext, quality)
         if (downloadManager.isTrackDownloading(track.videoWatchUrl, mediaLabel)) {
             _snackbarEvents.tryEmit(appContext.getString(R.string.download_already_in_queue))
             return

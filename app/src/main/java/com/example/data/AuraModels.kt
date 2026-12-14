@@ -320,7 +320,8 @@ sealed class DownloadProgressState {
         val bitrateKbps: Int,
         val qualityNote: String? = null,
         val progressPercent: Int = 0,
-        val showSlowHint: Boolean = false
+        val showSlowHint: Boolean = false,
+        val estimatedRemainingText: String? = null
     ) : DownloadProgressState()
     data class Completed(
         val title: String,
