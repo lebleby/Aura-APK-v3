@@ -1,31 +1,145 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Sol krem-beyaz Aura dalga formu (#F5F0E8) -->
+
+    <!-- Yumuşak altın parıltı katmanı (uçlara ve tepelere doğru güçlenen 3D ışık halesi) -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M24,60 C26.5,60 28,47 31.5,47 C35,47 36,73 39.5,73 C41.75,73 43.88,63.5 46.19,54"
-        android:strokeWidth="6.0"
-        android:strokeColor="#F5F0E8"
+        android:pathData="M24,60 C26.5,60 28,47 31.5,47 C35,47 36,73 39.5,73 C41.75,73 43.88,63.5 46.19,54 C48.5,44.5 51,35 54,35 C57,35 59.5,44.5 61.81,54 C64.12,63.5 66.25,73 68.5,73 C72,73 73,47 76.5,47 C80,47 81.5,60 84,60"
+        android:strokeWidth="12.5"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
-    <!-- Yalnızca tek bir dalga tepesinde zarif altın vurgu (#D4A857) -->
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="56"
+                android:gradientRadius="34">
+                <item android:color="#1ED4A857" android:offset="0.0" />
+                <item android:color="#38F2CA68" android:offset="0.60" />
+                <item android:color="#55FFE688" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Tepe ucu altın parıltı halesi -->
+    <path android:pathData="M43,24 L65,24 L65,46 L43,46 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="35"
+                android:gradientRadius="11">
+                <item android:color="#48FFF3B0" android:offset="0.0" />
+                <item android:color="#00D4A857" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 3D Derin kabartma alt gölgesi -->
+    <group
+        android:translateX="0.6"
+        android:translateY="2.4">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M24,60 C26.5,60 28,47 31.5,47 C35,47 36,73 39.5,73 C41.75,73 43.88,63.5 46.19,54 C48.5,44.5 51,35 54,35 C57,35 59.5,44.5 61.81,54 C64.12,63.5 66.25,73 68.5,73 C72,73 73,47 76.5,47 C80,47 81.5,60 84,60"
+            android:strokeWidth="7.8"
+            android:strokeColor="#CC020101"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+
+    <!-- 3D Kabartma alt bronz kenarlığı -->
+    <group android:translateY="1.2">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M24,60 C26.5,60 28,47 31.5,47 C35,47 36,73 39.5,73 C41.75,73 43.88,63.5 46.19,54 C48.5,44.5 51,35 54,35 C57,35 59.5,44.5 61.81,54 C64.12,63.5 66.25,73 68.5,73 C72,73 73,47 76.5,47 C80,47 81.5,60 84,60"
+            android:strokeWidth="6.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="24"
+                    android:startY="35"
+                    android:endX="84"
+                    android:endY="73">
+                    <item android:color="#FF8C6320" android:offset="0.0" />
+                    <item android:color="#FF593B0B" android:offset="0.5" />
+                    <item android:color="#FF9A6F26" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+
+    <!-- Ana 3D Altın Dalga Formu (#D4A857 merkezden kenarlara ve uçlara doğru parlayan altın) -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M46.19,54 C48.5,44.5 51,35 54,35 C57,35 59.5,44.5 61.81,54"
-        android:strokeWidth="6.0"
-        android:strokeColor="#D4A857"
+        android:pathData="M24,60 C26.5,60 28,47 31.5,47 C35,47 36,73 39.5,73 C41.75,73 43.88,63.5 46.19,54 C48.5,44.5 51,35 54,35 C57,35 59.5,44.5 61.81,54 C64.12,63.5 66.25,73 68.5,73 C72,73 73,47 76.5,47 C80,47 81.5,60 84,60"
+        android:strokeWidth="6.4"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
-    <!-- Sağ krem-beyaz Aura dalga formu (#F5F0E8) -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M61.81,54 C64.12,63.5 66.25,73 68.5,73 C72,73 73,47 76.5,47 C80,47 81.5,60 84,60"
-        android:strokeWidth="6.0"
-        android:strokeColor="#F5F0E8"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="56"
+                android:gradientRadius="31">
+                <item android:color="#FFD4A857" android:offset="0.0" />
+                <item android:color="#FFE8C268" android:offset="0.45" />
+                <item android:color="#FFFFE388" android:offset="0.78" />
+                <item android:color="#FFFFF6BE" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Üst kabartma eğim katmanı (iç altın derinlik ve tepe ucu parlaması) -->
+    <group android:translateY="-0.65">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M24,60 C26.5,60 28,47 31.5,47 C35,47 36,73 39.5,73 C41.75,73 43.88,63.5 46.19,54 C48.5,44.5 51,35 54,35 C57,35 59.5,44.5 61.81,54 C64.12,63.5 66.25,73 68.5,73 C72,73 73,47 76.5,47 C80,47 81.5,60 84,60"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="54"
+                    android:startY="34"
+                    android:endX="54"
+                    android:endY="74">
+                    <item android:color="#FFFFF7C8" android:offset="0.0" />
+                    <item android:color="#FFFFDF7C" android:offset="0.38" />
+                    <item android:color="#FFE0B45E" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+
+    <!-- Parlak cilalı (glossy) üst speküler ışık çizgisi -->
+    <group android:translateY="-1.25">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M24,60 C26.5,60 28,47 31.5,47 C35,47 36,73 39.5,73 C41.75,73 43.88,63.5 46.19,54 C48.5,44.5 51,35 54,35 C57,35 59.5,44.5 61.81,54 C64.12,63.5 66.25,73 68.5,73 C72,73 73,47 76.5,47 C80,47 81.5,60 84,60"
+            android:strokeWidth="1.25"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="54"
+                    android:centerY="54"
+                    android:gradientRadius="32">
+                    <item android:color="#88FFF7D6" android:offset="0.0" />
+                    <item android:color="#CCFFFBE6" android:offset="0.65" />
+                    <item android:color="#FFFFFFFF" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+
 </vector>

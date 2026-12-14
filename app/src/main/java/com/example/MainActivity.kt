@@ -684,7 +684,7 @@ fun AuraAppRoot(
                                             onTogglePlayPause = viewModel.playerController::toggleNowPlayingPlayPause,
                                             onNext = viewModel.playerController::skipToNext,
                                             onPrevious = viewModel.playerController::skipToPrevious,
-                                            onSeekTo = viewModel.playerController::seekTo,
+                                            onSeekTo = viewModel::seekNowPlayingTo,
                                             onToggleShuffle = viewModel.playerController::toggleShuffle,
                                             onCycleRepeat = viewModel.playerController::cycleRepeatMode,
                                             onToggleFavorite = viewModel::toggleFavoriteTrackRef,
@@ -709,7 +709,7 @@ fun AuraAppRoot(
                                     composable<LibraryRoute> {
                                         LibraryScreen(
                                             libraryState = libraryState,
-                                            activeTrackKey = nowPlayingState.activeTrack?.key,
+                                            activeTrackKey = if (nowPlayingState.isRestoredSession) null else nowPlayingState.activeTrack?.key,
                                             isPlaying = nowPlayingState.isPlaying,
                                             favorites = favorites,
                                             filteredFavorites = filteredFavorites,
@@ -748,7 +748,7 @@ fun AuraAppRoot(
                                         val playlist = playlists.firstOrNull { it.id == route.playlistId }
                                         PlaylistDetailScreen(
                                             playlist = playlist,
-                                            activeTrackKey = nowPlayingState.activeTrack?.key,
+                                            activeTrackKey = if (nowPlayingState.isRestoredSession) null else nowPlayingState.activeTrack?.key,
                                             isPlaying = nowPlayingState.isPlaying,
                                             favoriteKeys = favoriteKeys,
                                             hasMiniPlayer = showMiniPlayer,
@@ -784,7 +784,7 @@ fun AuraAppRoot(
                                             onTogglePlayPause = viewModel.playerController::toggleNowPlayingPlayPause,
                                             onNext = viewModel.playerController::skipToNext,
                                             onPrevious = viewModel.playerController::skipToPrevious,
-                                            onSeekTo = viewModel.playerController::seekTo,
+                                            onSeekTo = viewModel::seekNowPlayingTo,
                                             onToggleShuffle = viewModel.playerController::toggleShuffle,
                                             onCycleRepeat = viewModel.playerController::cycleRepeatMode,
                                             onToggleFavorite = viewModel::toggleFavoriteTrackRef,
@@ -874,6 +874,7 @@ fun AuraAppRoot(
                                                 }
                                             },
                                             onClose = viewModel::dismissMiniPlayer,
+                                            onSeekTo = viewModel::seekNowPlayingTo,
                                             backdropLayer = backdropLayer,
                                             backdropRootOrigin = navContainerRootOrigin
                                         )

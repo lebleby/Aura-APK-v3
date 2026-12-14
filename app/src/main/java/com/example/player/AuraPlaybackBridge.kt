@@ -134,6 +134,14 @@ object AuraPlaybackBridge {
     @OptIn(UnstableApi::class)
     fun pauseAndDismissNotification(context: Context) {
         controller?.pausePlayback()
+        dismissMediaNotification(context)
+    }
+
+    /**
+     * Medya servisinin ön plan bildirimini sonlandırır, bildirimleri temizler ve Tile'ı günceller.
+     */
+    @OptIn(UnstableApi::class)
+    fun dismissMediaNotification(context: Context) {
         serviceInstance?.pauseAndDismissNotification()
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager

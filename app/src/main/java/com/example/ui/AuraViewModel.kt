@@ -202,10 +202,86 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     val isMiniPlayerDismissed: StateFlow<Boolean> = _isMiniPlayerDismissed.asStateFlow()
 
     /**
-     * Mini oynatıcı çubuğunu gizler; arka plandaki müzik çalmaya kesintisiz devam eder.
+     * Mini oynatıcıdaki "X" düğmesine basıldığında müzik oynatımını durdurur, aktif oynatıcı durumunu temizler
+     * ve mini oynatıcıyı kapatır. YALNIZCA yerel/indirilmiş parçalar için "Şimdi Çalıyor" sekmesinde
+     * tam duraklatılan zaman damgasıyla devam edebilmesi adına son çalan yerel oturumu saklar.
      */
     fun dismissMiniPlayer() {
+        streamPlaybackJob?.cancel()
+        val current = nowPlayingState.value
+        val track = current.activeTrack
+        val isLocalTrack = track != null && !track.localFilePath.isNullOrBlank() && !current.isTestTone
+        val exactPosMs = playerController.currentExactPositionMs()
+        val exactDurationMs = current.durationMs.coerceAtLeast(track?.durationMs ?: 0L)
+
         _isMiniPlayerDismissed.value = true
+        playerController.stopAndClearPlayback()
+
+        if (isLocalTrack && track != null) {
+            lastPersistedTrackId = track.key
+            lastPersistedPosMs = exactPosMs
+            lastPersistedAtMs = System.currentTimeMillis()
+            val restoredQueue = current.queue.takeIf { it.isNotEmpty() } ?: listOf(track)
+            val restoredIndex = current.currentIndex.coerceIn(0, restoredQueue.lastIndex)
+            playerController.restoreLastPlayedTrack(
+                track = track,
+                positionMs = exactPosMs,
+                durationMs = exactDurationMs,
+                sourceType = current.sourceType,
+                queue = restoredQueue,
+                currentIndex = restoredIndex
+            )
+            viewModelScope.launch {
+                settingsPrefs.setLastPlayedTrack(
+                    LastPlayedTrackState(
+                        trackId = track.key,
+                        title = track.title,
+                        artist = track.channelName,
+                        thumbnailUrl = track.thumbnailUrl,
+                        positionMs = exactPosMs,
+                        durationMs = exactDurationMs,
+                        localFilePath = track.localFilePath,
+                        videoWatchUrl = track.videoWatchUrl,
+                        mediaTypeName = track.mediaTypeName,
+                        sourceTypeName = current.sourceType.name
+                    )
+                )
+            }
+        } else {
+            lastPersistedTrackId = null
+            lastPersistedPosMs = -1L
+        }
+    }
+
+    /**
+     * Şimdi Çalıyor veya Mini Oynatıcı çubuğundan sarma konumunu günceller; yerel geri yüklenmiş oturumsa kaydeder.
+     */
+    fun seekNowPlayingTo(positionMs: Long) {
+        val target = positionMs.coerceAtLeast(0L)
+        playerController.seekTo(target)
+        val state = nowPlayingState.value
+        val track = state.activeTrack
+        if (state.isRestoredSession && track != null && !track.localFilePath.isNullOrBlank()) {
+            lastPersistedTrackId = track.key
+            lastPersistedPosMs = target
+            lastPersistedAtMs = System.currentTimeMillis()
+            viewModelScope.launch {
+                settingsPrefs.setLastPlayedTrack(
+                    LastPlayedTrackState(
+                        trackId = track.key,
+                        title = track.title,
+                        artist = track.channelName,
+                        thumbnailUrl = track.thumbnailUrl,
+                        positionMs = target,
+                        durationMs = state.durationMs.coerceAtLeast(track.durationMs),
+                        localFilePath = track.localFilePath,
+                        videoWatchUrl = track.videoWatchUrl,
+                        mediaTypeName = track.mediaTypeName,
+                        sourceTypeName = state.sourceType.name
+                    )
+                )
+            }
+        }
     }
 
     private val _rawLibraryItems = MutableStateFlow<List<DownloadedMediaItem>>(emptyList())
@@ -331,6 +407,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             nowPlayingState.collect { state ->
                 val track = state.activeTrack
                 if (track == null || state.isTestTone || state.isRestoredSession || state.sourceType == PlaybackSourceType.NONE) {
+                    return@collect
+                }
+                // Yalnızca yerel / indirilmiş dosyalar için son çalan parça ve konumu sakla
+                if (track.localFilePath.isNullOrBlank()) {
                     return@collect
                 }
                 val nowMs = System.currentTimeMillis()
@@ -783,19 +863,17 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Uygulama başlangıcında DataStore'daki son çalan parçayı doğrular ve "Şimdi" sekmesine geri yükler.
+     * Uygulama başlangıcında DataStore'daki son çalan YEREL parçayı doğrular ve "Şimdi Çalıyor" sekmesine geri yükler.
      */
     private suspend fun restoreLastPlayedTrackOnStartup() {
         val saved = settingsPrefs.lastPlayedTrackFlow.first() ?: return
         val localPath = saved.localFilePath
-        if (!localPath.isNullOrBlank()) {
-            val fileExists = withContext(Dispatchers.IO) { File(localPath).exists() }
-            if (!fileExists) {
-                settingsPrefs.clearLastPlayedTrack()
-                _snackbarEvents.tryEmit(appContext.getString(R.string.last_played_track_not_found))
-                return
-            }
-        } else if (saved.videoWatchUrl.isNullOrBlank()) {
+        if (localPath.isNullOrBlank()) {
+            settingsPrefs.clearLastPlayedTrack()
+            return
+        }
+        val fileExists = withContext(Dispatchers.IO) { File(localPath).exists() }
+        if (!fileExists) {
             settingsPrefs.clearLastPlayedTrack()
             _snackbarEvents.tryEmit(appContext.getString(R.string.last_played_track_not_found))
             return
@@ -824,10 +902,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Geri yüklenmiş son çalan parçada Oynat düğmesine basıldığında dosyanın varlığını doğrulayıp kaldığı yerden başlatır.
+     * Geri yüklenmiş son çalan yerel parçada Oynat düğmesine basıldığında dosyanın varlığını doğrulayıp kaldığı yerden başlatır.
      */
     private fun resumeRestoredTrack(state: NowPlayingState) {
         val track = state.activeTrack ?: return
+        _isMiniPlayerDismissed.value = false
         viewModelScope.launch {
             settingsPrefs.addRecentlyPlayedTrack(track)
             val localPath = track.localFilePath
@@ -857,10 +936,21 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                         initialPositionMs = state.positionMs
                     )
                 } else {
+                    val normalizedQueue = state.queue.mapNotNull { ref ->
+                        findLocalMediaForRef(ref, loadedItems)?.takeIf { it.mediaType == MediaType.AUDIO }?.let { local ->
+                            ref.copy(localFilePath = local.filePath)
+                        }
+                    }
+                    val targetQueue = if (normalizedQueue.any { it.key == track.key }) {
+                        normalizedQueue
+                    } else {
+                        listOf(track.copy(localFilePath = matchedLocal.filePath))
+                    }
+                    val startIdx = targetQueue.indexOfFirst { it.key == track.key }.coerceAtLeast(0)
                     playerController.playLocalAudioQueue(
-                        queue = listOf(track.copy(localFilePath = matchedLocal.filePath)),
+                        queue = targetQueue,
                         libraryItems = loadedItems,
-                        startIndex = 0,
+                        startIndex = startIdx,
                         uriSchemeMode = settingsState.value.uriSchemeMode,
                         sourceType = state.sourceType,
                         initialPositionMs = state.positionMs
@@ -869,28 +959,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val watchUrl = track.videoWatchUrl
-            if (!watchUrl.isNullOrBlank()) {
-                val ytTrack = YouTubeTrackResult(
-                    id = track.key.hashCode().toString(),
-                    title = track.title,
-                    channelName = track.channelName,
-                    durationSeconds = (track.durationMs / 1000L).coerceAtLeast(0L),
-                    thumbnailUrl = track.thumbnailUrl,
-                    videoWatchUrl = watchUrl
-                )
-                startRemoteTrackStream(
-                    track = ytTrack,
-                    queue = listOf(track),
-                    queueIndex = 0,
-                    sourceType = state.sourceType,
-                    initialPositionMs = state.positionMs
-                )
-            } else {
-                settingsPrefs.clearLastPlayedTrack()
-                playerController.stopAndClearPlayback()
-                _snackbarEvents.tryEmit(appContext.getString(R.string.last_played_track_not_found))
-            }
+            settingsPrefs.clearLastPlayedTrack()
+            playerController.stopAndClearPlayback()
+            _snackbarEvents.tryEmit(appContext.getString(R.string.last_played_track_not_found))
         }
     }
 
@@ -1332,6 +1403,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         onOpenVideoPlayer: (String) -> Unit
     ) {
         if (tracks.isEmpty()) return
+        _isMiniPlayerDismissed.value = false
         val target = tracks[startIndex.coerceIn(0, tracks.lastIndex)]
         val localItems = libraryState.value.items
         val matchedLocal = findLocalMediaForRef(target, localItems)
@@ -1390,6 +1462,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         queue: List<AuraTrackRef>,
         sourceType: PlaybackSourceType
     ) {
+        _isMiniPlayerDismissed.value = false
         val localItems = libraryState.value.items
         val matchedLocal = findLocalMediaForRef(track, localItems)
         if (matchedLocal != null) {
@@ -1758,6 +1831,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
      * Ayarlar Debug bölümünden 440Hz · 2s test tonunu Kütüphane ExoPlayer üzerinden çalar.
      */
     fun playDebugTestTone() {
+        _isMiniPlayerDismissed.value = false
         playerController.playTestTone(settingsState.value.uriSchemeMode)
         _snackbarEvents.tryEmit(appContext.getString(R.string.settings_test_tone_playing))
     }

@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,8 +41,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -58,6 +58,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -515,24 +518,57 @@ private fun NowPlayingSeekAndControls(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Slider(
-            value = displayedFraction,
-            onValueChange = { fraction ->
-                isUserSeeking = true
-                sliderDragPos = fraction
-            },
-            onValueChangeFinished = {
-                isUserSeeking = false
-                onSeekTo((sliderDragPos * totalDuration).toLong())
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary
-            ),
+        val barHeight = if (isUserSeeking) 7.dp else 5.dp
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("now_playing_seek_slider")
-        )
+                .height(36.dp)
+                .semantics {
+                    progressBarRangeInfo = ProgressBarRangeInfo(displayedFraction, 0f..1f)
+                }
+                .pointerInput(totalDuration) {
+                    detectTapGestures { offset ->
+                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onSeekTo((frac * totalDuration).toLong())
+                    }
+                }
+                .pointerInput(totalDuration) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            isUserSeeking = true
+                            sliderDragPos = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            sliderDragPos = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        },
+                        onDragEnd = {
+                            isUserSeeking = false
+                            onSeekTo((sliderDragPos * totalDuration).toLong())
+                        },
+                        onDragCancel = {
+                            isUserSeeking = false
+                        }
+                    )
+                }
+                .testTag("now_playing_seek_slider"),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(barHeight)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(displayedFraction)
+                        .height(barHeight)
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+            }
+        }
 
         Row(
             horizontalArrangement = Arrangement.SpaceBetween,

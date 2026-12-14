@@ -448,29 +448,31 @@ class MediaDownloadManager(
                             }
                         }
                         try {
-                            LameMp3Encoder.convertToMp3(
-                                inputFile = tempSourceFile!!,
-                                outputMp3File = tempMp3File!!,
-                                targetBitrateKbps = candidateQuality.kbps,
-                                isCancelled = { ctx.cancelRequested.get() || !isActive },
-                                onProgress = { percent ->
-                                    if (ctx.cancelRequested.get()) return@convertToMp3
-                                    val elapsed = System.currentTimeMillis() - convertStartMs
-                                    if (elapsed >= CONVERSION_SLOW_HINT_DELAY_MS) {
-                                        slowHintShown = true
-                                    }
-                                    updateTaskState(
-                                        taskId,
-                                        DownloadProgressState.Converting(
-                                            title = track.title,
-                                            bitrateKbps = candidateQuality.kbps,
-                                            qualityNote = activeQualityNote,
-                                            progressPercent = percent,
-                                            showSlowHint = slowHintShown
+                            withContext(Dispatchers.IO) {
+                                LameMp3Encoder.convertToMp3(
+                                    inputFile = tempSourceFile!!,
+                                    outputMp3File = tempMp3File!!,
+                                    targetBitrateKbps = candidateQuality.kbps,
+                                    isCancelled = { ctx.cancelRequested.get() || !isActive },
+                                    onProgress = { percent ->
+                                        if (ctx.cancelRequested.get()) return@convertToMp3
+                                        val elapsed = System.currentTimeMillis() - convertStartMs
+                                        if (elapsed >= CONVERSION_SLOW_HINT_DELAY_MS) {
+                                            slowHintShown = true
+                                        }
+                                        updateTaskState(
+                                            taskId,
+                                            DownloadProgressState.Converting(
+                                                title = track.title,
+                                                bitrateKbps = candidateQuality.kbps,
+                                                qualityNote = activeQualityNote,
+                                                progressPercent = percent,
+                                                showSlowHint = slowHintShown
+                                            )
                                         )
-                                    )
-                                }
-                            )
+                                    }
+                                )
+                            }
                         } finally {
                             slowHintWatcher.cancel()
                         }

@@ -150,6 +150,23 @@ class AuraPlayerController(
     fun currentActivePlayer(): ExoPlayer = if (usingPreviewPlayer) previewPlayer else libraryPlayer
 
     /**
+     * Aktif oynatıcının veya geri yüklenen oturumun milisaniye cinsinden kesin konumunu döndürür.
+     */
+    fun currentExactPositionMs(): Long {
+        val currentState = _nowPlayingState.value
+        if (currentState.isRestoredSession) {
+            return currentState.positionMs.coerceAtLeast(0L)
+        }
+        val activePlayer = currentActivePlayer()
+        val state = activePlayer.playbackState
+        return if (state != Player.STATE_IDLE && state != Player.STATE_ENDED) {
+            activePlayer.currentPosition.coerceAtLeast(0L)
+        } else {
+            currentState.positionMs.coerceAtLeast(0L)
+        }
+    }
+
+    /**
      * Ana ekran widget'ını mevcut oynatma durumuyla senkronize eder.
      */
     private fun syncWidgetState() {
@@ -207,7 +224,15 @@ class AuraPlayerController(
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         _previewState.value = _previewState.value.copy(isPlaying = isPlaying)
                         if (usingPreviewPlayer) {
-                            _nowPlayingState.value = _nowPlayingState.value.copy(isPlaying = isPlaying)
+                            val exactPos = if (!isPlaying && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED) {
+                                currentPosition.coerceAtLeast(0L)
+                            } else {
+                                _nowPlayingState.value.positionMs
+                            }
+                            _nowPlayingState.value = _nowPlayingState.value.copy(
+                                isPlaying = isPlaying,
+                                positionMs = exactPos
+                            )
                             syncWidgetState()
                             if (isPlaying) {
                                 equalizerManager.attachToAudioSession(audioSessionId)
@@ -320,9 +345,20 @@ class AuraPlayerController(
                     }
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        _libraryState.value = _libraryState.value.copy(isPlaying = isPlaying)
+                        val exactPos = if (!isPlaying && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED) {
+                            currentPosition.coerceAtLeast(0L)
+                        } else {
+                            _nowPlayingState.value.positionMs
+                        }
+                        _libraryState.value = _libraryState.value.copy(
+                            isPlaying = isPlaying,
+                            positionMs = if (!isPlaying && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED) exactPos else _libraryState.value.positionMs
+                        )
                         if (!usingPreviewPlayer) {
-                            _nowPlayingState.value = _nowPlayingState.value.copy(isPlaying = isPlaying)
+                            _nowPlayingState.value = _nowPlayingState.value.copy(
+                                isPlaying = isPlaying,
+                                positionMs = exactPos
+                            )
                             syncWidgetState()
                             if (isPlaying) {
                                 equalizerManager.attachToAudioSession(audioSessionId)
@@ -808,17 +844,21 @@ class AuraPlayerController(
         track: AuraTrackRef,
         positionMs: Long,
         durationMs: Long,
-        sourceType: PlaybackSourceType
+        sourceType: PlaybackSourceType,
+        queue: List<AuraTrackRef>? = null,
+        currentIndex: Int = 0
     ) {
         // Halihazırda aktif oynatım varsa üzerine yazma
         if (_nowPlayingState.value.activeTrack != null && !_nowPlayingState.value.isRestoredSession) return
         val safeDuration = durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(0L)
         val safePosition = positionMs.coerceIn(0L, safeDuration.coerceAtLeast(positionMs))
+        val resolvedQueue = queue?.takeIf { it.isNotEmpty() } ?: listOf(track)
+        val resolvedIndex = currentIndex.coerceIn(0, resolvedQueue.lastIndex)
         usingPreviewPlayer = false
         _nowPlayingState.value = NowPlayingState(
             activeTrack = track,
-            queue = listOf(track),
-            currentIndex = 0,
+            queue = resolvedQueue,
+            currentIndex = resolvedIndex,
             isPlaying = false,
             isBuffering = false,
             positionMs = safePosition,
@@ -852,14 +892,15 @@ class AuraPlayerController(
      * Aktif oynatımı parça bilgisini koruyarak duraklatır (ör. uyku zamanlayıcısı bitişinde).
      */
     fun pausePlayback() {
+        val exactPos = currentExactPositionMs()
         val activePlayer = if (usingPreviewPlayer) previewPlayer else libraryPlayer
         runCatching {
             activePlayer.playWhenReady = false
             activePlayer.pause()
         }
         _previewState.value = _previewState.value.copy(isPlaying = false)
-        _libraryState.value = _libraryState.value.copy(isPlaying = false)
-        _nowPlayingState.value = _nowPlayingState.value.copy(isPlaying = false)
+        _libraryState.value = _libraryState.value.copy(isPlaying = false, positionMs = exactPos)
+        _nowPlayingState.value = _nowPlayingState.value.copy(isPlaying = false, positionMs = exactPos)
         stopPositionTicker()
         syncWidgetState()
     }
@@ -1051,6 +1092,7 @@ class AuraPlayerController(
             shuffleEnabled = _nowPlayingState.value.shuffleEnabled,
             repeatMode = _nowPlayingState.value.repeatMode
         )
+        AuraPlaybackBridge.dismissMediaNotification(context)
         syncWidgetState()
         Log.i(TAG, "Oynatım tamamen durduruldu ve temizlendi.")
     }

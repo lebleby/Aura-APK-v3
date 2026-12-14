@@ -13,6 +13,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -103,6 +105,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -258,6 +263,7 @@ fun FloatingMiniPlayerBar(
     onOpenNowPlaying: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    onSeekTo: (Long) -> Unit = {},
     backdropLayer: GraphicsLayer? = null,
     backdropRootOrigin: Offset = Offset.Zero
 ) {
@@ -391,28 +397,86 @@ fun FloatingMiniPlayerBar(
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.dp)
+                            .height(2.5.dp)
                             .testTag("mini_player_progress"),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.Transparent
+                        trackColor = Color.Transparent,
+                        gapSize = 0.dp
                     )
                 } else {
-                    LinearProgressIndicator(
-                        progress = { progressFraction },
+                    var isSeeking by remember(track.key) { mutableStateOf(false) }
+                    var seekFraction by remember(track.key) { mutableFloatStateOf(0f) }
+                    val displayedFraction = if (isSeeking) seekFraction else progressFraction
+
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.dp)
+                            .height(14.dp)
+                            .semantics {
+                                progressBarRangeInfo = ProgressBarRangeInfo(displayedFraction, 0f..1f)
+                            }
+                            .pointerInput(track.key, duration) {
+                                detectTapGestures { offset ->
+                                    if (duration > 0L) {
+                                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        onSeekTo((frac * duration).toLong())
+                                    }
+                                }
+                            }
+                            .pointerInput(track.key, duration) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { offset ->
+                                        if (duration > 0L) {
+                                            isSeeking = true
+                                            seekFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        }
+                                    },
+                                    onHorizontalDrag = { change, _ ->
+                                        if (duration > 0L) {
+                                            change.consume()
+                                            seekFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (isSeeking && duration > 0L) {
+                                            onSeekTo((seekFraction * duration).toLong())
+                                        }
+                                        isSeeking = false
+                                    },
+                                    onDragCancel = {
+                                        isSeeking = false
+                                    }
+                                )
+                            }
                             .testTag("mini_player_progress"),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.Transparent
-                    )
+                        contentAlignment = Alignment.TopStart
+                    ) {
+                        val barHeight = if (isSeeking) 4.dp else 2.5.dp
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(barHeight)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(displayedFraction)
+                                .height(barHeight)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = if (state.isBuffering && duration <= 0L) 10.dp else 0.dp,
+                            bottom = 10.dp
+                        )
                 ) {
                     // Küçük kare albüm kapağı (~48dp, yuvarlatılmış köşeler)
                     Box(
@@ -915,7 +979,13 @@ fun DownloadProgressBanner(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            LinearProgressIndicator(modifier = Modifier.weight(1f))
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                gapSize = 0.dp
+                            )
                             Spacer(Modifier.width(6.dp))
                             IconButton(
                                 onClick = onCancelDownload,
@@ -969,8 +1039,13 @@ fun DownloadProgressBanner(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             LinearProgressIndicator(
-                                progress = { state.progressPercent / 100f },
-                                modifier = Modifier.weight(1f)
+                                progress = { state.progressPercent.coerceIn(0, 100) / 100f },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                gapSize = 0.dp,
+                                drawStopIndicator = {}
                             )
                             Spacer(Modifier.width(6.dp))
                             IconButton(
@@ -1003,7 +1078,12 @@ fun DownloadProgressBanner(
                         ) {
                             LinearProgressIndicator(
                                 progress = { state.progressPercent.coerceIn(0, 100) / 100f },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                gapSize = 0.dp,
+                                drawStopIndicator = {}
                             )
                             Spacer(Modifier.width(6.dp))
                             IconButton(
@@ -1093,14 +1173,35 @@ fun CompactMultiDownloadBanner(
                 it.state is DownloadProgressState.Converting
         }
         val activeCount = activeTasks.size
+        val singleActiveTask = activeTasks.singleOrNull()
         val hasOnlyFailures = activeCount == 0 && tasks.any { it.state is DownloadProgressState.Failed }
 
         val headline = when {
+            singleActiveTask != null -> singleActiveTask.track.title
             activeCount == 1 -> stringResource(R.string.downloads_in_progress_single)
             activeCount > 1 -> stringResource(R.string.downloads_in_progress_banner, activeCount)
             hasOnlyFailures -> tasks.firstOrNull { it.state is DownloadProgressState.Failed }?.track?.title
                 ?: stringResource(R.string.active_downloads_sheet_title)
             else -> stringResource(R.string.download_complete_title)
+        }
+
+        val liveStatusText = when (val s = singleActiveTask?.state) {
+            is DownloadProgressState.Preparing -> s.serverStatusText ?: stringResource(R.string.download_starting)
+            is DownloadProgressState.Downloading -> {
+                if (!s.speedText.isNullOrBlank()) {
+                    stringResource(R.string.download_progress_with_speed, s.progressPercent, s.speedText)
+                } else {
+                    stringResource(R.string.download_progress, s.progressPercent)
+                }
+            }
+            is DownloadProgressState.Converting -> stringResource(R.string.download_converting_progress, s.progressPercent)
+            else -> stringResource(R.string.downloads_tap_to_view)
+        }
+
+        val liveProgressFraction: Float? = when (val s = singleActiveTask?.state) {
+            is DownloadProgressState.Downloading -> s.progressPercent.coerceIn(0, 100) / 100f
+            is DownloadProgressState.Converting -> s.progressPercent.coerceIn(0, 100) / 100f
+            else -> null
         }
 
         Card(
@@ -1120,78 +1221,114 @@ fun CompactMultiDownloadBanner(
                 else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
             )
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                when {
-                    activeCount > 0 -> CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    hasOnlyFailures -> Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    else -> Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Spacer(Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = headline,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = stringResource(R.string.downloads_tap_to_view),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Spacer(Modifier.width(8.dp))
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = tasks.size.toString(),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    when {
+                        activeCount > 0 -> CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.5.dp,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Spacer(Modifier.width(2.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                        hasOnlyFailures -> Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = headline,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = liveStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when (singleActiveTask?.state) {
+                                is DownloadProgressState.Converting -> MaterialTheme.colorScheme.secondary
+                                is DownloadProgressState.Downloading -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(Modifier.width(8.dp))
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = tasks.size.toString(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (singleActiveTask != null) {
+                    Spacer(Modifier.height(8.dp))
+                    if (liveProgressFraction != null) {
+                        LinearProgressIndicator(
+                            progress = { liveProgressFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(1.5.dp)),
+                            color = if (singleActiveTask.state is DownloadProgressState.Converting) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            gapSize = 0.dp,
+                            drawStopIndicator = {}
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(1.5.dp)),
+                            gapSize = 0.dp
                         )
                     }
                 }
@@ -1355,7 +1492,13 @@ private fun ActiveDownloadTaskCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        gapSize = 0.dp
+                    )
                 }
                 is DownloadProgressState.Downloading -> {
                     val progressMsg = if (!state.speedText.isNullOrBlank()) {
@@ -1371,7 +1514,12 @@ private fun ActiveDownloadTaskCard(
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(
                         progress = { state.progressPercent.coerceIn(0, 100) / 100f },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        gapSize = 0.dp,
+                        drawStopIndicator = {}
                     )
                 }
                 is DownloadProgressState.Converting -> {
@@ -1383,7 +1531,12 @@ private fun ActiveDownloadTaskCard(
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(
                         progress = { state.progressPercent.coerceIn(0, 100) / 100f },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        gapSize = 0.dp,
+                        drawStopIndicator = {}
                     )
                     if (state.showSlowHint) {
                         Spacer(Modifier.height(4.dp))

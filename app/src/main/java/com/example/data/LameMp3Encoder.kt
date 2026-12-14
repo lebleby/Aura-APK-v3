@@ -9,22 +9,22 @@ import com.naman14.androidlame.LameBuilder
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * MediaExtractor + MediaCodec ile çözdüğü ses verisini TAndroidLame kullanarak MP3'e dönüştüren kodlayıcı.
- * Hızlı kodlama için kalite=9, >=8192 örnek tamponlama ve yüzdelik ilerleme bildirimi kullanır.
+ * Ultra hızlı arka plan kodlaması için kalite=9, 16384 örnek toplu akış tamponlama,
+ * sıfır ara tahsisli PCM ayrıştırma ve akıcı yüzdelik ilerleme bildirimi kullanır.
  */
 object LameMp3Encoder {
     private const val TAG = "LameMp3Encoder"
-    private const val STREAM_CHUNK_SAMPLES = 2048
-    private const val FILE_IO_BUFFER_BYTES = 65536
-    private const val MP3_BUFFER_SIZE = 16384
+    private const val STREAM_CHUNK_SAMPLES = 16384
+    private const val FILE_IO_BUFFER_BYTES = 131072
+    private const val MP3_BUFFER_SIZE = 32768 // >= 1.25 * 16384 + 7200 = 27680
+    private const val MAX_INPUT_BATCH_PER_LOOP = 4
 
     /**
-     * Kaynak ses dosyasını (M4A/WebM) küçük parçalar halinde PCM'e çözüp
-     * belleğe biriktirmeden doğrudan çıktı MP3 dosyasına akış halinde (streaming) kodlar.
+     * Kaynak ses dosyasını (M4A/WebM) yüksek verimli akış halinde PCM'e çözüp
+     * tam 16384 örneklik bloklarla doğrudan çıktı MP3 dosyasına kodlar.
      */
     fun convertToMp3(
         inputFile: File,
@@ -95,13 +95,29 @@ object LameMp3Encoder {
             var isInputEos = false
             var isOutputEos = false
             var accumulatedInputBytes = 0L
-            var lastReportedPercent = -1
+            var lastReportedPercent = 0
 
-            // Küçük sabit parçalar ile sıfır bellek biriktirme (streaming encode)
+            // Büyük sabit tamponlar ile minimum JNI geçişi ve sıfır ara nesne tahsisi
             val leftChunk = ShortArray(STREAM_CHUNK_SAMPLES)
             val rightChunk = ShortArray(STREAM_CHUNK_SAMPLES)
             val mp3Buffer = ByteArray(MP3_BUFFER_SIZE)
-            var pcmShortsReusable = ShortArray(STREAM_CHUNK_SAMPLES * 2)
+            var pcmBytesReusable = ByteArray(STREAM_CHUNK_SAMPLES * 4)
+            var bufferedSamples = 0
+            var bufferedChannels = channelCount.coerceAtLeast(1)
+
+            fun flushBufferedSamples() {
+                if (bufferedSamples <= 0) return
+                val lame = androidLame ?: initLame(sampleRate, bufferedChannels).also { androidLame = it }
+                val encoded = if (bufferedChannels >= 2) {
+                    lame.encode(leftChunk, rightChunk, bufferedSamples, mp3Buffer)
+                } else {
+                    lame.encode(leftChunk, leftChunk, bufferedSamples, mp3Buffer)
+                }
+                if (encoded > 0) {
+                    bos.write(mp3Buffer, 0, encoded)
+                }
+                bufferedSamples = 0
+            }
 
             onProgress(0)
 
@@ -110,9 +126,12 @@ object LameMp3Encoder {
                     return false
                 }
 
+                // Dekoder giriş hattını doyurmak için hazır giriş tamponlarını seri biçimde besle
                 if (!isInputEos) {
-                    val inputIndex = codec.dequeueInputBuffer(2500L)
-                    if (inputIndex >= 0) {
+                    var fed = 0
+                    while (fed < MAX_INPUT_BATCH_PER_LOOP && !isInputEos) {
+                        val inputIndex = codec.dequeueInputBuffer(0L)
+                        if (inputIndex < 0) break
                         val inputBuffer = codec.getInputBuffer(inputIndex)
                         if (inputBuffer != null) {
                             val sampleSize = extractor.readSampleData(inputBuffer, 0)
@@ -137,88 +156,112 @@ object LameMp3Encoder {
                                 extractor.advance()
                             }
                         }
+                        fed++
                     }
                 }
 
-                val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 2500L)
-                if (outputIndex >= 0) {
-                    val outputBuffer = codec.getOutputBuffer(outputIndex)
-                    if (outputBuffer != null && bufferInfo.size > 0) {
-                        if (androidLame == null) {
-                            androidLame = initLame(sampleRate, channelCount)
-                        }
+                var outputWaitUs = if (isInputEos) 1500L else 500L
+                while (true) {
+                    if (isCancelled()) return false
+                    val outputIndex = codec.dequeueOutputBuffer(bufferInfo, outputWaitUs)
+                    outputWaitUs = 0L
 
-                        val byteCount = bufferInfo.size
-                        val totalShorts = byteCount / 2
-                        if (pcmShortsReusable.size < totalShorts) {
-                            pcmShortsReusable = ShortArray(totalShorts)
-                        }
-                        outputBuffer.position(bufferInfo.offset)
-                        outputBuffer.limit(bufferInfo.offset + byteCount)
-                        outputBuffer.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                            .get(pcmShortsReusable, 0, totalShorts)
+                    if (outputIndex >= 0) {
+                        val outputBuffer = codec.getOutputBuffer(outputIndex)
+                        if (outputBuffer != null && bufferInfo.size > 0) {
+                            val ch = channelCount.coerceAtLeast(1)
+                            if (androidLame == null) {
+                                androidLame = initLame(sampleRate, ch)
+                                bufferedChannels = ch
+                            } else if (bufferedChannels != ch) {
+                                flushBufferedSamples()
+                                bufferedChannels = ch
+                            }
 
-                        val ch = channelCount.coerceAtLeast(1)
-                        val totalSamples = totalShorts / ch
-                        var offset = 0
+                            val byteCount = bufferInfo.size
+                            if (pcmBytesReusable.size < byteCount) {
+                                pcmBytesReusable = ByteArray(byteCount)
+                            }
+                            outputBuffer.position(bufferInfo.offset)
+                            outputBuffer.get(pcmBytesReusable, 0, byteCount)
 
-                        // Akış halinde parça parça kodla ve doğrudan dosyaya yaz
-                        while (offset < totalSamples) {
-                            val chunkLen = minOf(STREAM_CHUNK_SAMPLES, totalSamples - offset)
                             if (ch >= 2) {
-                                for (i in 0 until chunkLen) {
-                                    val idx = (offset + i) * ch
-                                    leftChunk[i] = pcmShortsReusable[idx]
-                                    rightChunk[i] = pcmShortsReusable[idx + 1]
-                                }
-                                val encoded = androidLame!!.encode(leftChunk, rightChunk, chunkLen, mp3Buffer)
-                                if (encoded > 0) {
-                                    bos.write(mp3Buffer, 0, encoded)
+                                val stride = ch * 2
+                                var byteIdx = 0
+                                val limit = byteCount - 3
+                                while (byteIdx <= limit) {
+                                    val l = ((pcmBytesReusable[byteIdx + 1].toInt() shl 8) or
+                                        (pcmBytesReusable[byteIdx].toInt() and 0xFF)).toShort()
+                                    val r = ((pcmBytesReusable[byteIdx + 3].toInt() shl 8) or
+                                        (pcmBytesReusable[byteIdx + 2].toInt() and 0xFF)).toShort()
+                                    leftChunk[bufferedSamples] = l
+                                    rightChunk[bufferedSamples] = r
+                                    bufferedSamples++
+                                    if (bufferedSamples == STREAM_CHUNK_SAMPLES) {
+                                        val encoded = androidLame!!.encode(leftChunk, rightChunk, bufferedSamples, mp3Buffer)
+                                        if (encoded > 0) {
+                                            bos.write(mp3Buffer, 0, encoded)
+                                        }
+                                        bufferedSamples = 0
+                                    }
+                                    byteIdx += stride
                                 }
                             } else {
-                                for (i in 0 until chunkLen) {
-                                    leftChunk[i] = pcmShortsReusable[offset + i]
-                                }
-                                val encoded = androidLame!!.encode(leftChunk, leftChunk, chunkLen, mp3Buffer)
-                                if (encoded > 0) {
-                                    bos.write(mp3Buffer, 0, encoded)
+                                var byteIdx = 0
+                                val limit = byteCount - 1
+                                while (byteIdx <= limit) {
+                                    leftChunk[bufferedSamples] = ((pcmBytesReusable[byteIdx + 1].toInt() shl 8) or
+                                        (pcmBytesReusable[byteIdx].toInt() and 0xFF)).toShort()
+                                    bufferedSamples++
+                                    if (bufferedSamples == STREAM_CHUNK_SAMPLES) {
+                                        val encoded = androidLame!!.encode(leftChunk, leftChunk, bufferedSamples, mp3Buffer)
+                                        if (encoded > 0) {
+                                            bos.write(mp3Buffer, 0, encoded)
+                                        }
+                                        bufferedSamples = 0
+                                    }
+                                    byteIdx += 2
                                 }
                             }
-                            offset += chunkLen
-                        }
 
-                        val percent = when {
-                            totalDurationUs > 0L ->
-                                ((bufferInfo.presentationTimeUs * 100L) / totalDurationUs).toInt().coerceIn(0, 99)
-                            else ->
-                                ((accumulatedInputBytes * 100L) / inputFileBytes).toInt().coerceIn(0, 99)
+                            val percent = when {
+                                totalDurationUs > 0L ->
+                                    ((bufferInfo.presentationTimeUs * 100L) / totalDurationUs).toInt().coerceIn(0, 99)
+                                else ->
+                                    ((accumulatedInputBytes * 100L) / inputFileBytes).toInt().coerceIn(0, 99)
+                            }
+                            if (percent > lastReportedPercent) {
+                                lastReportedPercent = percent
+                                onProgress(percent)
+                            }
                         }
-                        if (percent > lastReportedPercent) {
-                            lastReportedPercent = percent
-                            onProgress(percent)
-                        }
-                    }
-                    codec.releaseOutputBuffer(outputIndex, false)
+                        codec.releaseOutputBuffer(outputIndex, false)
 
-                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        isOutputEos = true
-                    }
-                } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    val newFormat = codec.outputFormat
-                    if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        sampleRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                    }
-                    if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        channelCount = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                    }
-                    if (androidLame == null) {
-                        androidLame = initLame(sampleRate, channelCount)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            isOutputEos = true
+                            break
+                        }
+                    } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val newFormat = codec.outputFormat
+                        if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            sampleRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        }
+                        if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channelCount = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                        if (androidLame == null) {
+                            androidLame = initLame(sampleRate, channelCount)
+                            bufferedChannels = channelCount.coerceAtLeast(1)
+                        }
+                    } else {
+                        break
                     }
                 }
             }
 
             if (isCancelled()) return false
 
+            flushBufferedSamples()
             if (androidLame != null) {
                 val flushed = androidLame!!.flush(mp3Buffer)
                 if (flushed > 0) {
