@@ -102,6 +102,7 @@ data class ActionSheetsUiState(
     val playlistTargetTrack: AuraTrackRef? = null,
     val showCreatePlaylistDialog: Boolean = false,
     val deleteConfirmPlaylist: AuraPlaylist? = null,
+    val deleteConfirmLibraryItem: DownloadedMediaItem? = null,
     val showLibrarySortSheet: Boolean = false,
     val showEqualizerSheet: Boolean = false,
     val showSleepTimerSheet: Boolean = false,
@@ -1620,6 +1621,74 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         dismissDeletePlaylistDialog()
         viewModelScope.launch {
             collectionsRepository.deletePlaylist(target.id)
+        }
+    }
+
+    /**
+     * Kütüphane parçası silme onay penceresini açar.
+     */
+    fun requestDeleteLibraryTrack(item: DownloadedMediaItem) {
+        _sheetsState.value = _sheetsState.value.copy(deleteConfirmLibraryItem = item)
+    }
+
+    /**
+     * Kütüphane parçası silme onay penceresini kapatır.
+     */
+    fun dismissDeleteLibraryTrackDialog() {
+        _sheetsState.value = _sheetsState.value.copy(deleteConfirmLibraryItem = null)
+    }
+
+    /**
+     * Onaylanan indirilen parçayı cihazdan siler, çalıyorsa oynatmayı durdurur,
+     * kütüphane listesinden, favorilerden ve tüm çalma listelerinden kaldırır.
+     */
+    fun confirmDeleteLibraryTrack() {
+        val target = _sheetsState.value.deleteConfirmLibraryItem ?: return
+        dismissDeleteLibraryTrackDialog()
+        viewModelScope.launch {
+            val keysToMatch = buildSet {
+                if (target.filePath.isNotBlank()) add(target.filePath)
+                if (target.id.isNotBlank()) add(target.id)
+            }
+
+            // Silinecek parça şu anda çalıyorsa veya video oynatıcıdaysa önce oynatmayı durdur
+            val nowPlaying = playerController.nowPlayingState.value
+            val activeLib = playerController.libraryState.value.activeItem
+            val activeTrack = nowPlaying.activeTrack
+            val isTargetActive = activeLib?.id == target.id ||
+                (target.filePath.isNotBlank() && activeLib?.filePath == target.filePath) ||
+                (activeTrack != null && (activeTrack.key in keysToMatch || activeTrack.localFilePath in keysToMatch)) ||
+                activeVideoItem?.id == target.id ||
+                (target.filePath.isNotBlank() && activeVideoItem?.filePath == target.filePath)
+
+            if (isTargetActive) {
+                activeVideoItem = null
+                playerController.stopAndClearPlayback()
+            }
+
+            // Son çalınan parça önbelleği silinen dosyayı işaret ediyorsa temizle
+            val savedLastPlayed = settingsPrefs.lastPlayedTrackFlow.first()
+            if (savedLastPlayed != null &&
+                (savedLastPlayed.trackId in keysToMatch || savedLastPlayed.localFilePath in keysToMatch)
+            ) {
+                settingsPrefs.clearLastPlayedTrack()
+            }
+
+            val deleted = libraryRepository.deleteMediaItem(target)
+            if (deleted) {
+                if (_infoDialogItem.value?.id == target.id) {
+                    dismissTrackInfoDialog()
+                }
+                _rawLibraryItems.value = _rawLibraryItems.value.filterNot { item ->
+                    item.id == target.id || (target.filePath.isNotBlank() && item.filePath == target.filePath)
+                }
+                collectionsRepository.removeTrackFromAllCollections(keysToMatch)
+                refreshLibrary()
+                val cleanTitle = target.displayName.substringBeforeLast('.').ifBlank { target.displayName }
+                _snackbarEvents.tryEmit(appContext.getString(R.string.library_track_deleted_toast, cleanTitle))
+            } else {
+                _snackbarEvents.tryEmit(appContext.getString(R.string.library_track_delete_failed_toast))
+            }
         }
     }
 

@@ -3,6 +3,7 @@ package com.example.data
 import android.content.ContentUris
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -90,6 +91,95 @@ class LibraryRepository(private val context: Context) {
         cacheRmsAmplitude(item.filePath, computed)
         cacheRmsAmplitude(item.displayName, computed)
         computed
+    }
+
+    /**
+     * İndirilen MP3/MP4 dosyasını cihaz depolamasından (Music/Aura/ veya Movies/Aura/) siler,
+     * varsa eşlik eden kapak/RMS önbelleğini ve MediaStore kaydını temizler,
+     * ardından MediaStore'u güncellemek için MediaScannerConnection.scanFile() çağırır.
+     */
+    suspend fun deleteMediaItem(item: DownloadedMediaItem): Boolean = withContext(Dispatchers.IO) {
+        val rawPath = item.filePath.trim()
+        val hasLocalPath = rawPath.isNotBlank() && !rawPath.startsWith("content://")
+        var deleted = false
+
+        // 1. Doğrudan dosya sisteminden MP3/MP4 dosyasını ve yan kapak görselini sil
+        if (hasLocalPath) {
+            val targetFile = File(rawPath)
+            if (targetFile.exists()) {
+                deleted = runCatching { targetFile.delete() }.getOrDefault(false)
+            }
+            val baseName = targetFile.nameWithoutExtension.trim()
+            if (baseName.isNotBlank()) {
+                targetFile.parentFile?.let { parent ->
+                    val siblingArt = File(parent, "$baseName.jpg")
+                    if (siblingArt.exists()) {
+                        runCatching { siblingArt.delete() }
+                    }
+                }
+                val internalArt = File(File(context.filesDir, "aura_artwork"), "$baseName.jpg")
+                if (internalArt.exists()) {
+                    runCatching { internalArt.delete() }
+                }
+            }
+        }
+
+        // 2. RMS önbellek kayıtlarını temizle
+        runCatching {
+            rmsPrefs.edit()
+                .remove(item.filePath)
+                .remove(item.displayName)
+                .apply()
+        }
+
+        // 3. MediaStore kaydını sil (Android 10+ MediaStore sahip dosyalar dahil)
+        val mediaStoreUri: Uri? = when {
+            item.id.startsWith("ms_a_") -> item.id.removePrefix("ms_a_").toLongOrNull()?.let { idLong ->
+                ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, idLong)
+            }
+            item.id.startsWith("ms_v_") -> item.id.removePrefix("ms_v_").toLongOrNull()?.let { idLong ->
+                ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, idLong)
+            }
+            rawPath.startsWith("content://") -> runCatching { Uri.parse(rawPath) }.getOrNull()
+            else -> null
+        }
+
+        if (mediaStoreUri != null) {
+            val rowsDeleted = runCatching {
+                context.contentResolver.delete(mediaStoreUri, null, null)
+            }.getOrDefault(0)
+            if (rowsDeleted > 0) deleted = true
+        } else if (hasLocalPath) {
+            val tableUri = if (item.mediaType == MediaType.VIDEO) {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            }
+            @Suppress("DEPRECATION")
+            val rowsDeleted = runCatching {
+                context.contentResolver.delete(
+                    tableUri,
+                    "${MediaStore.MediaColumns.DATA} = ?",
+                    arrayOf(rawPath)
+                )
+            }.getOrDefault(0)
+            if (rowsDeleted > 0) deleted = true
+        }
+
+        // 4. MediaStore indeksini güncellemek için MediaScannerConnection.scanFile() çağır
+        if (hasLocalPath) {
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(rawPath),
+                    null,
+                    null
+                )
+            }
+            deleted || !File(rawPath).exists()
+        } else {
+            deleted
+        }
     }
 
     /**

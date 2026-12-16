@@ -227,4 +227,8 @@
     <string name="download_converting_eta_seconds">~%1$d s restantes</string>
     <string name="download_converting_eta_minutes">~%1$d min restantes</string>
     <string name="download_converting_eta_minutes_seconds">~%1$d min %2$d s restantes</string>
+    <string name="library_delete_confirm_title">Eliminar canción</string>
+    <string name="library_delete_confirm_message">¿Estás seguro de que quieres eliminar esta canción?</string>
+    <string name="library_track_deleted_toast">Se eliminó \"%1$s\".</string>
+    <string name="library_track_delete_failed_toast">No se pudo eliminar la canción.</string>
 </resources>

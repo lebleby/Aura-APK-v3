@@ -245,4 +245,8 @@
     <string name="download_converting_eta_seconds">~%1$d sec left</string>
     <string name="download_converting_eta_minutes">~%1$d min left</string>
     <string name="download_converting_eta_minutes_seconds">~%1$d min %2$d sec left</string>
+    <string name="library_delete_confirm_title">Delete Song</string>
+    <string name="library_delete_confirm_message">Are you sure you want to delete this song?</string>
+    <string name="library_track_deleted_toast">Deleted \"%1$s\".</string>
+    <string name="library_track_delete_failed_toast">Could not delete song.</string>
 </resources>

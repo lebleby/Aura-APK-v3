@@ -154,6 +154,31 @@ class CollectionsRepository(private val context: Context) {
     }
 
     /**
+     * Silinen bir parçayı hem favorilerden hem de tüm çalma listelerinden kalıcı olarak temizler.
+     */
+    suspend fun removeTrackFromAllCollections(keysToRemove: Set<String>) {
+        if (keysToRemove.isEmpty()) return
+        context.collectionsDataStore.edit { prefs ->
+            val updatedFavorites = decodeFavorites(prefs[KEY_FAVORITES_JSON]).filterNot { track ->
+                track.key in keysToRemove || (track.localFilePath != null && track.localFilePath in keysToRemove)
+            }
+            prefs[KEY_FAVORITES_JSON] = json.encodeToString(updatedFavorites)
+
+            val updatedPlaylists = decodePlaylists(prefs[KEY_PLAYLISTS_JSON]).map { playlist ->
+                val filteredTracks = playlist.tracks.filterNot { track ->
+                    track.key in keysToRemove || (track.localFilePath != null && track.localFilePath in keysToRemove)
+                }
+                if (filteredTracks.size == playlist.tracks.size) {
+                    playlist
+                } else {
+                    playlist.copy(tracks = filteredTracks)
+                }
+            }
+            prefs[KEY_PLAYLISTS_JSON] = json.encodeToString(updatedPlaylists)
+        }
+    }
+
+    /**
      * JSON metninden favori listesini güvenli biçimde çözer.
      */
     private fun decodeFavorites(raw: String?): List<AuraTrackRef> {

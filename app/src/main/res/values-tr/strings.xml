@@ -245,4 +245,8 @@
     <string name="download_converting_eta_seconds">~%1$d saniye kaldı</string>
     <string name="download_converting_eta_minutes">~%1$d dk kaldı</string>
     <string name="download_converting_eta_minutes_seconds">~%1$d dk %2$d sn kaldı</string>
+    <string name="library_delete_confirm_title">Şarkıyı Sil</string>
+    <string name="library_delete_confirm_message">Bu şarkıyı silmek istediğine emin misin?</string>
+    <string name="library_track_deleted_toast">\"%1$s\" silindi.</string>
+    <string name="library_track_delete_failed_toast">Şarkı silinemedi.</string>
 </resources>

@@ -102,6 +102,7 @@ import com.example.ui.AuraViewModel
 import com.example.ui.components.ActiveDownloadsBottomSheet
 import com.example.ui.components.AddToPlaylistBottomSheet
 import com.example.ui.components.CreatePlaylistDialog
+import com.example.ui.components.DeleteLibraryTrackConfirmDialog
 import com.example.ui.components.DeletePlaylistConfirmDialog
 import com.example.ui.components.EqualizerBottomSheet
 import com.example.ui.components.FloatingMiniPlayerBar
@@ -739,7 +740,8 @@ fun AuraAppRoot(
                                                 navController.navigate(PlaylistDetailRoute(playlistId = playlist.id))
                                             },
                                             onCreatePlaylistClick = viewModel::openCreatePlaylistDialog,
-                                            onDeletePlaylistClick = viewModel::requestDeletePlaylist
+                                            onDeletePlaylistClick = viewModel::requestDeletePlaylist,
+                                            onDeleteItemClick = viewModel::requestDeleteLibraryTrack
                                         )
                                     }
 
@@ -975,6 +977,15 @@ fun AuraAppRoot(
                                         navController.popBackStack()
                                     }
                                 }
+                            )
+                        }
+
+                        // Kütüphane Parçası Silme Onay Penceresi
+                        sheetsState.deleteConfirmLibraryItem?.let { item ->
+                            DeleteLibraryTrackConfirmDialog(
+                                item = item,
+                                onDismiss = viewModel::dismissDeleteLibraryTrackDialog,
+                                onConfirmDelete = viewModel::confirmDeleteLibraryTrack
                             )
                         }
 

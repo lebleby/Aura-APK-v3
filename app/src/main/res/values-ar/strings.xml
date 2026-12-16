@@ -227,4 +227,8 @@
     <string name="download_converting_eta_seconds">~%1$d ثانية متبقية</string>
     <string name="download_converting_eta_minutes">~%1$d دقيقة متبقية</string>
     <string name="download_converting_eta_minutes_seconds">~%1$d د %2$d ث متبقية</string>
+    <string name="library_delete_confirm_title">حذف الأغنية</string>
+    <string name="library_delete_confirm_message">هل أنت متأكد أنك تريد حذف هذه الأغنية؟</string>
+    <string name="library_track_deleted_toast">تم حذف \"%1$s\".</string>
+    <string name="library_track_delete_failed_toast">تعذر حذف الأغنية.</string>
 </resources>

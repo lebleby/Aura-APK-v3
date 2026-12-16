@@ -8,6 +8,7 @@ import com.example.data.LastPlayedTrackState
 import com.example.data.Mp3Quality
 import com.example.data.VideoResolutionOption
 import com.example.data.YouTubeTrackResult
+import com.example.data.toTrackRef
 import com.example.player.AuraSleepTimerFormatter
 import com.example.player.AuraVolumeNormalizer
 import com.example.player.NowPlayingState
@@ -320,5 +321,30 @@ class AuraFeaturesVerificationTest {
         assertTrue(state.canLoadMoreQuickPicks)
         assertFalse(state.canLoadMoreForYou)
         assertEquals(4, com.example.data.HomeFeedSectionType.entries.size)
+    }
+
+    @Test
+    fun libraryTrackDeleteConfirmationAndCollectionKeyMatching() {
+        val dummyItem = com.example.data.DownloadedMediaItem(
+            id = "ms_a_101",
+            displayName = "Test Song.mp3",
+            filePath = "/storage/emulated/0/Music/Aura/Test Song.mp3",
+            sizeBytes = 4_200_000L,
+            durationMs = 195_000L,
+            mediaType = com.example.data.MediaType.AUDIO,
+            mimeType = "audio/mpeg",
+            contentUri = android.net.Uri.EMPTY,
+            fileUri = null
+        )
+
+        val defaultSheets = ActionSheetsUiState()
+        assertNull(defaultSheets.deleteConfirmLibraryItem)
+
+        val confirming = defaultSheets.copy(deleteConfirmLibraryItem = dummyItem)
+        assertEquals(dummyItem, confirming.deleteConfirmLibraryItem)
+
+        val trackRef = dummyItem.toTrackRef("Aura")
+        val keysToRemove = setOf(dummyItem.filePath, dummyItem.id)
+        assertTrue(trackRef.key in keysToRemove || trackRef.localFilePath in keysToRemove)
     }
 }

@@ -851,6 +851,63 @@ fun DeletePlaylistConfirmDialog(
 }
 
 /**
+ * Kütüphanedeki indirilen bir parçayı kalıcı olarak silmeden önce onay isteyen uyarı penceresi.
+ */
+@Composable
+fun DeleteLibraryTrackConfirmDialog(
+    item: DownloadedMediaItem,
+    onDismiss: () -> Unit,
+    onConfirmDelete: () -> Unit
+) {
+    val cleanTitle = item.displayName.substringBeforeLast('.').ifBlank { item.displayName }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.library_delete_confirm_title),
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = stringResource(R.string.library_delete_confirm_message),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = cleanTitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmDelete,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_delete_library_track_button")
+            ) {
+                Text(stringResource(R.string.delete_action))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_delete_library_track_button")
+            ) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
+/**
  * Aktif indirme ve LAME dönüştürme ilerlemesini gösteren üst bilgi kartı.
  */
 @Composable

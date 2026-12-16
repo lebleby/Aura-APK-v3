@@ -121,6 +121,7 @@ fun LibraryScreen(
     onOpenPlaylist: (AuraPlaylist) -> Unit,
     onCreatePlaylistClick: () -> Unit,
     onDeletePlaylistClick: (AuraPlaylist) -> Unit,
+    onDeleteItemClick: (DownloadedMediaItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
@@ -362,7 +363,8 @@ fun LibraryScreen(
                                         onClick = { onItemClick(item) },
                                         onInfoClick = { onInfoClick(item) },
                                         onToggleFavorite = { onToggleFavoriteItem(item) },
-                                        onAddToPlaylist = { onAddItemToPlaylist(item) }
+                                        onAddToPlaylist = { onAddItemToPlaylist(item) },
+                                        onDeleteClick = { onDeleteItemClick(item) }
                                     )
                                 }
                             }
@@ -595,7 +597,8 @@ private fun LibraryTrackCard(
     onClick: () -> Unit,
     onInfoClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onAddToPlaylist: () -> Unit
+    onAddToPlaylist: () -> Unit,
+    onDeleteClick: () -> Unit
 ) {
     val badgeEmoji = if (item.mediaType == MediaType.AUDIO) {
         stringResource(R.string.library_audio_badge)
@@ -737,6 +740,26 @@ private fun LibraryTrackCard(
                             menuExpanded = false
                             onInfoClick()
                         }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.delete_action),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDeleteClick()
+                        },
+                        modifier = Modifier.testTag("library_delete_menu_item_${item.id}")
                     )
                 }
             }

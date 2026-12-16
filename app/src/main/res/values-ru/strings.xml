@@ -227,4 +227,8 @@
     <string name="download_converting_eta_seconds">~%1$d сек. осталось</string>
     <string name="download_converting_eta_minutes">~%1$d мин. осталось</string>
     <string name="download_converting_eta_minutes_seconds">~%1$d мин %2$d сек осталось</string>
+    <string name="library_delete_confirm_title">Удалить песню</string>
+    <string name="library_delete_confirm_message">Вы уверены, что хотите удалить эту песню?</string>
+    <string name="library_track_deleted_toast">Удалено: \"%1$s\".</string>
+    <string name="library_track_delete_failed_toast">Не удалось удалить песню.</string>
 </resources>
